@@ -1,13 +1,16 @@
-// vivlet 1.1.7 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
+// vivlet 1.2.0 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
 // created by Xansidev - github:XansiOnGit
 // i was just adding features until i didn't want to anymore
 // 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
 // and a vim mode for you F r e a k s
+// 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
 
-#import "Io"
-#import "Strings"
-#import "Time"
-#import "Sys" as sys
+#import "core/io"
+#import "core/strings"
+#import "core/time"
+#import "core/sys" as sys
+#import "vvtoml/vvtoml"
+#import "core/memory"
 
 // this is just for people like flawda honestly.
 // Vim state
@@ -25,6 +28,23 @@ scroll_x := 0
 scroll_y := 0
 current_file := ""
 modified := false
+
+// settings, saved in ~/.config/vivlet/editor.toml
+autosave_on := false
+autosave_secs := 30
+sticky_on := true
+f64 last_edit := 0.0
+cfg_dir := ""
+cfg_path := ""
+cfg_locked := false
+cfg_dirs := []
+cfg_files := []
+
+// file picker rows
+pk_label := []
+pk_kind := []
+pk_path := []
+pk_hidden := false
 
 status_msg := ""
 dirty := true
@@ -120,6 +140,126 @@ is_closing_char := (code) {
     return code == 93 or code == 62 or code == 34 or code == 39 or code == 125 or code == 41
 }
 
+// every edit goes through here so autosave knows when you last typed
+edit_mark := () {
+    modified = true
+    last_edit = _timestamp()
+}
+
+// everything before the last slash, "" when there is none
+parent_dir := (p) {
+    last := 0 - 1
+    for i := 0; i < _len(p) - 1; i++ {
+        if p.char_at(i) == "/" { last = i }
+    }
+    if last < 0 { return "" }
+    if last == 0 { return "/" }
+    return substring(p, 0, last)
+}
+
+parse_posint := (s, fallback) {
+    n := 0
+    digits := 0
+    for i := 0; i < _len(s); i++ {
+        c := i32(rune(s.char_at(i)))
+        if c >= 48 and c <= 57 {
+            if digits < 6 {
+                n = n * 10 + (c - 48)
+                digits++
+            }
+        } else if c != 32 {
+            return fallback
+        }
+    }
+    if digits == 0 { return fallback }
+    return n
+}
+
+clamp_secs := () {
+    if autosave_secs < 1 autosave_secs = 1
+    if autosave_secs > 3600 autosave_secs = 3600
+}
+
+// wraps a string in single quotes for sh
+shell_quote := (s) {
+    out := ""
+    out = out ~ rune(39)
+    for i := 0; i < _len(s); i++ {
+        c := s.char_at(i)
+        if i32(rune(c)) == 39 {
+            out = out ~ rune(39) ~ rune(92) ~ rune(39) ~ rune(39)
+        } else {
+            out = out ~ c
+        }
+    }
+    return out ~ rune(39)
+}
+
+// sticky scroll helpers
+
+indent_of := (s) {
+    n := 0
+    while n < _len(s) and s.char_at(n) == " " { n++ }
+    return n
+}
+
+is_blank := (l) {
+    return indent_of(l) >= _len(l)
+}
+
+last_code := (t) {
+    return i32(rune(t.char_at(_len(t) - 1)))
+}
+
+has_code := (t, code) {
+    for i := 0; i < _len(t); i++ {
+        if i32(rune(t.char_at(i))) == code { return true }
+    }
+    return false
+}
+
+// t is a trimmed, non empty line. function-like headers only, not if/for/while
+is_scope_header := (t) {
+    if has_prefix(t, "def ") or has_prefix(t, "class ") or has_prefix(t, "fn ") or has_prefix(t, "func ") or has_prefix(t, "function ") { return true }
+    if last_code(t) != 123 { return false }
+    if i32(rune(t.char_at(0))) == 125 { return false }
+    if has_prefix(t, "if ") or has_prefix(t, "else") or has_prefix(t, "while ") or has_prefix(t, "for ") or has_prefix(t, "switch ") or has_prefix(t, "try") or has_prefix(t, "catch") { return false }
+    return has_code(t, 40) and has_code(t, 41)
+}
+
+// row of the function header that encloses `row`, or -1.
+// walks up looking for a less indented line, giving up after 300 lines
+find_scope := (row) {
+    if row < 0 or row >= lines.len { return 0 - 1 }
+    ref := 0
+    start := row - 1
+    if is_blank(lines[row]) {
+        r := row - 1
+        while r >= 0 and is_blank(lines[r]) { r-- }
+        if r < 0 { return 0 - 1 }
+        ref = indent_of(lines[r])
+        if last_code(trim(lines[r])) == 123 { ref += 1 }
+        start = r
+    } else {
+        ref = indent_of(lines[row])
+    }
+    limit := start - 300
+    if limit < 0 limit = 0
+    i := start
+    while i >= limit {
+        ln := lines[i]
+        if !is_blank(ln) {
+            ind := indent_of(ln)
+            if ind < ref {
+                if is_scope_header(trim(ln)) { return i }
+                ref = ind
+            }
+        }
+        i--
+    }
+    return 0 - 1
+}
+
 layout := () {
     TW = 28
     if TERM_W < 80 TW = TERM_W / 3
@@ -161,6 +301,141 @@ confirm := (msg) {
         if code == 110 or code == 78 return false
         if code == 27 and _len(raw) == 1 return false
     }
+}
+
+// small blocking alert box for dependencies
+alert_box := (title, lines) {
+    w := 50
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - (lines.len / 2) - 1
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    
+    rows := []
+    for l in lines { rows.push(l) }
+    rows.push("")
+    rows.push("Press any key to continue")
+    
+    while true {
+        draw_box(top, left, w, title, rows)
+        raw := _read(0, 64)
+        if raw != null and _len(raw) > 0 { break }
+    }
+    clear_screen()
+}
+
+startup_check := () {
+    // Check if gh is even installed hopefully this works on all linux based systems.
+    res := sys.capture("command -v gh")
+    if res[0] != 0 {
+        eprintln("Please install git cli using your operating systems package manager")
+        exit(1)
+    }
+    
+    // Check if authenticated to glt cli thingy majigy
+    auth := sys.capture("gh auth status 2>&1")
+    if auth[0] != 0 {
+        alert_box("Dependency Check", [
+            "GitHub CLI is installed, but you are not signed in.",
+            "Please sign into git using: gh auth login"
+        ])
+    }
+}
+
+// config: all of it lives in ~/.config/vivlet/editor.toml
+
+cfg_bool := (node, key, fallback) {
+    v := toml_find(node, key)
+    if v == bool { return v }
+    return fallback
+}
+
+cfg_int := (node, key, fallback) {
+    v := toml_find(node, key)
+    if v == null or v == bool or v == string { return fallback }
+    return i32(v)
+}
+
+cfg_strings := (node, key) {
+    out := []
+    v := toml_find(node, key)
+    if v == null { return out }
+    for item in v {
+        if item == string and _len(item) > 0 { out.push(item) }
+    }
+    return out
+}
+
+// puts item first, drops the old copy, keeps at most cap entries
+cfg_push := (list, item, cap) {
+    out := [item]
+    for q := 0; q < list.len; q++ {
+        if list[q] != item and out.len < cap { out.push(list[q]) }
+    }
+    return out
+}
+
+save_config := () {
+    if cfg_locked or _len(cfg_path) == 0 { return }
+    settings := [
+        "vim_mode": vim_mode,
+        "autosave": autosave_on,
+        "autosave_seconds": autosave_secs,
+        "sticky_scroll": sticky_on
+    ]
+    recent := [
+        "dirs": cfg_dirs,
+        "files": cfg_files
+    ]
+    doc := ["settings": settings, "recent": recent]
+    if file_exists(cfg_path) == false {
+        _run("mkdir -p '" ~ cfg_dir ~ "'")
+    }
+    file_write(cfg_path, toml_stringify(doc))
+}
+
+// a broken editor.toml locks saving so hand edits are never overwritten
+load_config := () {
+    cfg_dir = sys.expand_path("~/.config/vivlet")
+    cfg_path = cfg_dir ~ "/editor.toml"
+    if file_exists(cfg_path) == false { return }
+    text := file_read(cfg_path)
+    if text == null { return }
+    doc := toml_parse(text)
+    if toml_error() != null {
+        cfg_locked = true
+        status_msg = "editor.toml error, not saving: " ~ toml_error()
+        return
+    }
+    if doc == null { return }
+    st := toml_find(doc, "settings")
+    if st != null {
+        vim_mode = cfg_bool(st, "vim_mode", vim_mode)
+        autosave_on = cfg_bool(st, "autosave", autosave_on)
+        autosave_secs = cfg_int(st, "autosave_seconds", autosave_secs)
+        sticky_on = cfg_bool(st, "sticky_scroll", sticky_on)
+        clamp_secs()
+    }
+    rc := toml_find(doc, "recent")
+    if rc != null {
+        cfg_dirs = cfg_strings(rc, "dirs")
+        cfg_files = cfg_strings(rc, "files")
+    }
+}
+
+cfg_note_dir := (p) {
+    if _len(p) == 0 { return }
+    cfg_dirs = cfg_push(cfg_dirs, p, 8)
+    save_config()
+}
+
+cfg_note_file := (p) {
+    if _len(p) == 0 { return }
+    cfg_files = cfg_push(cfg_files, p, 8)
+    d := parent_dir(p)
+    if _len(d) > 0 { cfg_dirs = cfg_push(cfg_dirs, d, 8) }
+    save_config()
 }
 
 // tabs
@@ -292,6 +567,7 @@ open_path := (path) {
         add_tab(path, new_rows())
         status_msg = "New file: " ~ path
     }
+    cfg_note_file(path)
 }
 
 // file tree (now using native sys.list_dir)
@@ -349,13 +625,17 @@ tree_rebuild := () {
     if tree_sel < 0 tree_sel = 0
 }
 
-save_to_disk := (path) {
+write_rows := (path, rows) {
     out := ""
-    for r := 0; r < lines.len(); r++ {
-        out ~= lines[r]
-        if r < lines.len() - 1 out ~= "\n"
+    for r := 0; r < rows.len(); r++ {
+        out ~= rows[r]
+        if r < rows.len() - 1 out ~= "\n"
     }
     file_write(path, out)
+}
+
+save_to_disk := (path) {
+    write_rows(path, lines)
     current_file = path
     modified = false
     status_msg = "Saved: " ~ path
@@ -450,14 +730,14 @@ do_backspace := () {
             lines[cy] = left ~ right
         }
         cx--
-        modified = true
+        edit_mark()
     } else if cy > 0 {
         prev_len := lines[cy - 1].len()
         lines[cy - 1] = lines[cy - 1] ~ lines[cy]
         lines.take(cy)
         cy--
         cx = prev_len
-        modified = true
+        edit_mark()
     }
 }
 
@@ -466,7 +746,7 @@ insert_char := (code) {
     right := substring(lines[cy], cx, lines[cy].len())
     lines[cy] = left ~ string(rune(code)) ~ right
     cx++
-    modified = true
+    edit_mark()
 }
 
 insert_newline := (indent) {
@@ -481,7 +761,7 @@ insert_newline := (indent) {
     cy++
     lines.add(cy, new_line)
     cx = ind
-    modified = true
+    edit_mark()
 }
 
 do_delete := () {
@@ -489,11 +769,11 @@ do_delete := () {
         left := substring(lines[cy], 0, cx)
         right := substring(lines[cy], cx + 1, lines[cy].len())
         lines[cy] = left ~ right
-        modified = true
+        edit_mark()
     } else if cy < lines.len - 1 {
         lines[cy] = lines[cy] ~ lines[cy + 1]
         lines.take(cy + 1)
-        modified = true
+        edit_mark()
     }
 }
 
@@ -664,6 +944,7 @@ set_root := (path) {
     layout()
     tree_rebuild()
     status_msg = "Folder: " ~ ap
+    cfg_note_dir(ap)
 }
 
 default_dir := () {
@@ -671,30 +952,255 @@ default_dir := () {
     return ""
 }
 
-do_open_folder := () {
-    p := prompt_text("Open folder: ", default_dir())
-    if p != null {
-        target := sys.expand_path(p) // Native sys.expand_path
-        if _len(target) > 0 { set_root(target) }
+// file picker. mode is "file" or "dir", returns the chosen path or null.
+// rows live in pk_label / pk_kind / pk_path, kinds:
+// 0 use this folder, 1 parent, 2 folder, 3 file, 4 recent folder, 5 recent file
+pk_build := (dir, mode, recent_view) {
+    pk_label = []
+    pk_kind = []
+    pk_path = []
+
+    if recent_view {
+        shown := 0
+        for q := 0; q < cfg_dirs.len; q++ {
+            if sys.is_dir(cfg_dirs[q]) {
+                tag := "[dir]  "
+                if shown == 0 { tag = "[last] " }
+                pk_label.push(tag ~ cfg_dirs[q])
+                pk_kind.push(4)
+                pk_path.push(cfg_dirs[q])
+                shown++
+            }
+        }
+        if mode == "file" {
+            for q := 0; q < cfg_files.len; q++ {
+                if file_exists(cfg_files[q]) {
+                    pk_label.push("[file] " ~ cfg_files[q])
+                    pk_kind.push(5)
+                    pk_path.push(cfg_files[q])
+                }
+            }
+        }
+        return
     }
+
+    if mode == "dir" {
+        pk_label.push("[ use this folder ]")
+        pk_kind.push(0)
+        pk_path.push(dir)
+    }
+    if _len(dir) > 1 {
+        pk_label.push("../")
+        pk_kind.push(1)
+        pk_path.push(parent_dir(dir))
+    }
+
+    entries := sys.list_dir(dir)
+    if entries == null { return }
+    dirs := []
+    files := []
+    for q := 0; q < entries.len; q++ {
+        en := string(entries[q])
+        if pk_hidden == false and has_prefix(en, ".") { continue }
+        if sys.is_dir(join_path(dir, en)) {
+            dirs.push(en)
+        } else if mode == "file" {
+            files.push(en)
+        }
+    }
+    dirs.sort()
+    files.sort()
+    for q := 0; q < dirs.len; q++ {
+        pk_label.push(dirs[q] ~ "/")
+        pk_kind.push(2)
+        pk_path.push(join_path(dir, dirs[q]))
+    }
+    for q := 0; q < files.len; q++ {
+        pk_label.push(files[q])
+        pk_kind.push(3)
+        pk_path.push(join_path(dir, files[q]))
+    }
+}
+
+file_picker := (mode, start) {
+    dir := start
+    if _len(dir) == 0 or sys.is_dir(dir) == false { dir = sys.abs_dir(".") }
+    recent_view := false
+    need_build := true
+    sel := 0
+    scroll := 0
+    pk_hidden = false
+
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 9
+    if vis > 16 vis = 16
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 5)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    title := "Open file"
+    if mode == "dir" title = "Open folder"
+
+    while true {
+        if need_build {
+            pk_build(dir, mode, recent_view)
+            need_build = false
+            sel = 0
+            scroll = 0
+        }
+        count := pk_label.len
+        if sel > count - 1 sel = count - 1
+        if sel < 0 sel = 0
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+
+        header := dir
+        if recent_view header = "Recent, last used first"
+        limit := w - 4
+        if _len(header) > limit header = "..." ~ substring(header, _len(header) - (limit - 3), _len(header))
+        rows := [header, ""]
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < count {
+                mark := "  "
+                if idx == sel mark = "> "
+                rows.push(mark ~ pk_label[idx])
+            } else if count == 0 and q == 0 {
+                rows.push("  (nothing here)")
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter open  Bksp up  Tab recent  / path  . hidden  Esc")
+        draw_box(top, left, w, title, rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        act := false
+        go_up := false
+
+        if code == 27 {
+            if _len(raw) == 1 { return null }
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    f := seq_final
+                    p := seq_params
+                    if f == 65 {
+                        sel--
+                    } else if f == 66 {
+                        sel++
+                    } else if f == 67 {
+                        act = true
+                    } else if f == 68 {
+                        go_up = true
+                    } else if f == 72 {
+                        sel = 0
+                    } else if f == 70 {
+                        sel = count - 1
+                    } else if f == 126 and p == "5" {
+                        sel -= vis
+                    } else if f == 126 and p == "6" {
+                        sel += vis
+                    } else if f == 77 and has_prefix(p, "<") {
+                        parts := split(substring(p, 1, _len(p)), ";")
+                        if parts.len >= 3 {
+                            b := i32(parts[0])
+                            row := i32(parts[2]) - top - 3
+                            if b == 64 {
+                                sel--
+                            } else if b == 65 {
+                                sel++
+                            } else if b == 0 and row >= 0 and row < vis and scroll + row < count {
+                                sel = scroll + row
+                                act = true
+                            }
+                        }
+                    }
+                }
+            }
+        } else if code == 13 or code == 10 {
+            act = true
+        } else if code == 127 or code == 8 {
+            go_up = true
+        } else if code == 9 {
+            recent_view = !recent_view
+            need_build = true
+        } else if code == 46 {
+            pk_hidden = !pk_hidden
+            need_build = true
+        } else if code == 126 {
+            home := sys.abs_dir(sys.expand_path("~/"))
+            if _len(home) > 0 {
+                dir = home
+                recent_view = false
+                need_build = true
+            }
+        } else if code == 47 {
+            typed := prompt_text("Go to: ", join_path(dir, ""))
+            if typed != null {
+                target := sys.expand_path(typed)
+                if _len(target) > 0 {
+                    if sys.is_dir(target) {
+                        ab := sys.abs_dir(target)
+                        if _len(ab) > 0 { dir = ab }
+                        recent_view = false
+                        need_build = true
+                    } else if mode == "file" and has_suffix(target, "/") == false {
+                        return target
+                    }
+                }
+            }
+        }
+
+        if go_up and recent_view == false and _len(dir) > 1 {
+            up := parent_dir(dir)
+            if _len(up) > 0 {
+                dir = up
+                need_build = true
+            }
+        }
+        if act and sel >= 0 and sel < count {
+            k := pk_kind[sel]
+            target := pk_path[sel]
+            if k == 0 or k == 3 or k == 5 { return target }
+            if k == 4 and mode == "dir" { return target }
+            if k == 1 or k == 2 or k == 4 {
+                dir = target
+                recent_view = false
+                need_build = true
+            }
+        }
+    }
+}
+
+picker_start := () {
+    if _len(tree_root) > 0 { return tree_root }
+    if cfg_dirs.len > 0 and sys.is_dir(cfg_dirs[0]) { return cfg_dirs[0] }
+    return sys.abs_dir(".")
+}
+
+do_open_folder := () {
+    p := file_picker("dir", picker_start())
+    if p != null { set_root(p) }
     clear_screen()
     dirty = true
 }
 
 do_open_file := () {
-    p := prompt_text("Open file: ", default_dir())
-    if p != null {
-        target := sys.expand_path(p)
-        if _len(target) > 0 {
-            if sys.is_dir(target) {
-                set_root(target)
-            } else if has_suffix(target, "/") {
-                status_msg = "Not a file: " ~ target
-            } else {
-                open_path(target)
-            }
-        }
+    start := picker_start()
+    if _len(current_file) > 0 {
+        d := parent_dir(current_file)
+        if _len(d) > 0 and sys.is_dir(d) { start = d }
     }
+    p := file_picker("file", start)
+    if p != null { open_path(p) }
     clear_screen()
     dirty = true
 }
@@ -735,7 +1241,9 @@ menu_popup := () {
     if top < 2 top = 2
     left := ((TERM_W - w - 2) / 2) + 1
     if left < 1 left = 1
-    items := ["[N] New empty tab", "[O] Open a file...", "[D] Open a folder (tree)", "", "Esc: cancel"]
+    last_label := "[R] (no recent folder)"
+    if cfg_dirs.len > 0 { last_label = "[R] Reopen " ~ base_name(cfg_dirs[0]) ~ "/" }
+    items := ["[N] New empty tab", "[O] Open a file...", "[D] Open a folder (tree)", last_label, "", "Esc: cancel"]
     while true {
         draw_box(top, left, w, "New / Open", items)
         raw := _read(0, 64)
@@ -752,6 +1260,7 @@ menu_popup := () {
                         if row == 0 return 1
                         if row == 1 return 2
                         if row == 2 return 3
+                        if row == 3 return 4
                     }
                 }
             }
@@ -760,6 +1269,7 @@ menu_popup := () {
         if code == 110 or code == 78 or code == 49 return 1
         if code == 111 or code == 79 or code == 102 or code == 70 or code == 50 return 2
         if code == 100 or code == 68 or code == 51 return 3
+        if code == 114 or code == 82 or code == 52 return 4
     }
 }
 
@@ -772,35 +1282,111 @@ do_menu := () {
         do_open_file()
     } else if choice == 3 {
         do_open_folder()
+    } else if choice == 4 {
+        if cfg_dirs.len > 0 and sys.is_dir(cfg_dirs[0]) {
+            set_root(cfg_dirs[0])
+        } else {
+            status_msg = "No recent folder yet"
+        }
     }
     clear_screen()
     dirty = true
 }
 
+// settings popup. Up/Down picks, Enter toggles, Left/Right changes the delay
 do_settings := () {
-    w := 34
-    top := (TERM_H / 2) - 3
+    w := 52
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - 4
     if top < 2 top = 2
     left := ((TERM_W - w - 2) / 2) + 1
     if left < 1 left = 1
+    sel := 0
 
     while true {
-        vim_status := if vim_mode { "[X] Vim Keybindings" } else { "[ ] Vim Keybindings" }
-        items := ["Settings", "", vim_status, "", "Esc: back"]
-
+        v1 := if vim_mode { "[X] Vim keybindings" } else { "[ ] Vim keybindings" }
+        v2 := if autosave_on { "[X] Autosave" } else { "[ ] Autosave" }
+        v3 := "    Autosave delay: " ~ string(autosave_secs) ~ " seconds"
+        v4 := if sticky_on { "[X] Sticky scroll" } else { "[ ] Sticky scroll" }
+        opts := [v1, v2, v3, v4]
+        items := []
+        for q := 0; q < 4; q++ {
+            mark := "  "
+            if q == sel mark = "> "
+            items.push(mark ~ opts[q])
+        }
+        items.push("")
+        items.push("Up/Down move   Enter toggle   Left/Right delay")
+        items.push("Esc: back   (saved in editor.toml)")
         draw_box(top, left, w, "Settings", items)
+
         raw := _read(0, 64)
-        if raw == null or _len(raw) == 0 continue
+        if raw == null or _len(raw) == 0 { continue }
         code := i32(rune(raw.char_at(0)))
+        pick := 0 - 1
 
-        if code == 27 return // Esc
+        if code == 27 {
+            if _len(raw) == 1 {
+                save_config()
+                clear_screen()
+                dirty = true
+                return
+            }
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 {
+                        sel--
+                    } else if seq_final == 66 {
+                        sel++
+                    } else if seq_final == 67 and sel == 2 {
+                        autosave_secs += 5
+                        clamp_secs()
+                        save_config()
+                    } else if seq_final == 68 and sel == 2 {
+                        autosave_secs -= 5
+                        clamp_secs()
+                        save_config()
+                    }
+                    if sel < 0 sel = 3
+                    if sel > 3 sel = 0
+                }
+            }
+            continue
+        }
 
-        // Toggle Vim mode if they press V or Enter on the line
-        if code == 118 or code == 86 or code == 13 {
+        if code == 13 or code == 10 or code == 32 {
+            pick = sel
+        } else if code == 118 or code == 86 {
+            pick = 0
+        } else if code == 97 or code == 65 {
+            pick = 1
+        } else if code == 100 or code == 68 {
+            pick = 2
+        } else if code == 115 or code == 83 {
+            pick = 3
+        }
+
+        if pick == 0 {
             vim_mode = !vim_mode
             vim_insert = true
             status_msg = if vim_mode { "Vim mode ON" } else { "Vim mode OFF" }
+        } else if pick == 1 {
+            autosave_on = !autosave_on
+            status_msg = if autosave_on { "Autosave ON" } else { "Autosave OFF" }
+        } else if pick == 2 {
+            typed := prompt_text("Autosave after idle seconds: ", string(autosave_secs))
+            if typed != null {
+                autosave_secs = parse_posint(typed, autosave_secs)
+                clamp_secs()
+            }
+        } else if pick == 3 {
+            sticky_on = !sticky_on
+            status_msg = if sticky_on { "Sticky scroll ON" } else { "Sticky scroll OFF" }
+        }
+        if pick >= 0 {
             dirty = true
+            save_config()
         }
     }
 }
@@ -827,6 +1413,7 @@ do_save := () {
 
 do_quit := () {
     save_tab()
+    save_config()
     count := 0
     for q := 0; q < tab_mod.len; q++ {
         if tab_mod[q] == true { count++ }
@@ -838,6 +1425,236 @@ do_quit := () {
     } else {
         running = false
     }
+}
+
+// autosave: writes every named tab that has changes once you stop typing
+
+save_all := () {
+    save_tab()
+    written := 0
+    for t := 0; t < tab_paths.len; t++ {
+        if tab_mod[t] == true and _len(tab_paths[t]) > 0 {
+            write_rows(tab_paths[t], tab_lines[t])
+            tab_mod[t] = false
+            written++
+        }
+    }
+    modified = tab_mod[cur_tab]
+    if written > 0 and tree_open { tree_rebuild() }
+    return written
+}
+
+autosave_tick := () {
+    if autosave_on == false { return }
+    pending := modified and _len(current_file) > 0
+    for t := 0; t < tab_paths.len; t++ {
+        if t != cur_tab and tab_mod[t] == true and _len(tab_paths[t]) > 0 { pending = true }
+    }
+    if pending == false { return }
+    if _timestamp() - last_edit < autosave_secs { return }
+    n := save_all()
+    status_msg = "Autosaved " ~ string(n) ~ " file(s)"
+    dirty = true
+}
+
+// git: every command goes through sh so stderr can be merged into the output
+
+git_dir := () {
+    if _len(current_file) > 0 {
+        d := parent_dir(current_file)
+        if _len(d) > 0 and sys.is_dir(d) { return d }
+    }
+    if _len(tree_root) > 0 { return tree_root }
+    return sys.abs_dir(".")
+}
+
+git_run := (dir, args) {
+    cmd := "GIT_TERMINAL_PROMPT=0 git -C " ~ shell_quote(dir) ~ " " ~ args ~ " 2>&1"
+    return sys.capture(cmd)
+}
+
+git_box := (title, rows) {
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H - (rows.len + 2)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    draw_box(top, left, w, title, rows)
+}
+
+// shows the last lines of some command output until a key is pressed
+show_output := (title, text) {
+    parts := split(string(text), "\n")
+    rows := []
+    first := parts.len - 12
+    if first < 0 first = 0
+    for q := first; q < parts.len; q++ {
+        if _len(parts[q]) > 0 { rows.push(parts[q]) }
+    }
+    if rows.len == 0 { rows.push("(no output)") }
+    rows.push("")
+    rows.push("press any key")
+    clear_screen()
+    while true {
+        git_box(title, rows)
+        raw := _read(0, 64)
+        if raw != null and _len(raw) > 0 { break }
+    }
+    clear_screen()
+    dirty = true
+}
+
+git_check := (dir) {
+    res := git_run(dir, "rev-parse --is-inside-work-tree")
+    if res[0] == 127 {
+        show_output("Git", "git is not installed")
+        return false
+    }
+    if res[0] != 0 {
+        show_output("Git", "Not a git repository: " ~ dir)
+        return false
+    }
+    return true
+}
+
+git_do_push := (dir) {
+    git_box("Git", ["Pushing..."])
+    res := git_run(dir, "push")
+    out := string(res[1])
+    if res[0] != 0 and contains(out, "no upstream branch") {
+        res = git_run(dir, "push -u origin HEAD")
+        out = string(res[1])
+    }
+    if res[0] != 0 {
+        if contains(out, "Authentication") or contains(out, "could not read") or contains(out, "Permission denied") {
+            out = out ~ "\nTip: log in with 'gh auth login' and try again."
+        }
+        status_msg = "Push failed"
+        show_output("Push failed", out)
+        return
+    }
+    status_msg = "Pushed to remote"
+    show_output("Pushed", out)
+}
+
+git_commit_push := (dir) {
+    if git_check(dir) == false { return }
+    save_all()
+    msg := prompt_text("Commit message: ", "")
+    if msg == null or _len(msg) == 0 {
+        status_msg = "Git cancelled"
+        return
+    }
+    git_box("Git", ["Committing..."])
+    add := git_run(dir, "add -A")
+    if add[0] != 0 {
+        show_output("git add failed", add[1])
+        return
+    }
+    com := git_run(dir, "commit -m " ~ shell_quote(msg))
+    if com[0] != 0 and contains(string(com[1]), "nothing to commit") == false {
+        show_output("git commit failed", com[1])
+        return
+    }
+    git_do_push(dir)
+}
+
+// git context just basically shows litteraly only context of the repo you are in and commit hash and such.
+git_context := (dir) {
+    repo := ""
+    hash := ""
+    
+    // Get remote URL
+    remote := git_run(dir, "remote get-url origin")
+    if remote[0] == 0 {
+        raw_url := trim(string(remote[1]))
+        // Clean up git@github.com:owner/repo.git into https://github.com/owner/repo maybe ill change for clarity :p
+        if has_prefix(raw_url, "git@") {
+            raw_url = replace(raw_url, ":", "/")
+            raw_url = replace(raw_url, "git@", "https://")
+        }
+        if has_suffix(raw_url, ".git") {
+            raw_url = substring(raw_url, 0, _len(raw_url) - 4)
+        }
+        repo = raw_url
+    }
+    
+    // Get short hash
+    h := git_run(dir, "rev-parse --short HEAD")
+    if h[0] == 0 {
+        hash = trim(string(h[1]))
+    }
+    
+    return [repo, hash]
+}
+
+// overall github menu
+
+git_menu := () {
+    dir := git_dir()
+    w := 55
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - 5
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    
+    // fetch le repo info
+    ctx := git_context(dir)
+    repo := ctx[0]
+    hash := ctx[1]
+    
+    header := dir
+    if _len(repo) > 0 { 
+        header = repo 
+        if _len(hash) > 0 { header = header ~ " (" ~ hash ~ ")" }
+    } else {
+        header = header ~ " (No git repo)"
+    }
+    
+    items := [header, "", "[P] Commit all and push", "[U] Push only", "[L] Pull (fast-forward)", "[S] Status", "", "Esc: cancel"]
+    choice := 0
+    while choice == 0 {
+        draw_box(top, left, w, "Git", items)
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 {
+                clear_screen()
+                dirty = true
+                return
+            }
+            continue
+        }
+        if code == 112 or code == 80 { choice = 1 }
+        if code == 117 or code == 85 { choice = 2 }
+        if code == 108 or code == 76 { choice = 3 }
+        if code == 115 or code == 83 { choice = 4 }
+    }
+
+    clear_screen()
+    if choice == 1 {
+        git_commit_push(dir)
+    } else if git_check(dir) {
+        if choice == 2 {
+            save_all()
+            git_do_push(dir)
+        } else if choice == 3 {
+            git_box("Git", ["Pulling..."])
+            res := git_run(dir, "pull --ff-only")
+            status_msg = if res[0] == 0 { "Pulled, reopen tabs to see changes" } else { "Pull failed" }
+            show_output("git pull", res[1])
+        } else {
+            res := git_run(dir, "status -sb")
+            show_output("git status", res[1])
+        }
+    }
+    clear_screen()
+    dirty = true
 }
 
 tab_click := (mx) {
@@ -955,6 +1772,8 @@ vim_command_line := () {
         do_quit()
     } else if has_prefix(cmd, "e ") {
         open_path(substring(cmd, 2, _len(cmd)))
+    } else if cmd == "git" {
+        git_menu()
     }
     dirty = true
 }
@@ -990,7 +1809,7 @@ handle_vim_normal := (code) {
             vim_visual = false
             lines[cy] = ""
             cx = 0
-            modified = true
+            edit_mark()
         } else if code == 121 { // 'y' -> yank selection
             vim_visual = false
             vim_register = lines[cy]
@@ -1017,12 +1836,12 @@ handle_vim_normal := (code) {
                     if cy >= lines.len() { cy = lines.len() - 1 }
                 }
                 cx = 0
-                modified = true
+                edit_mark()
             } else if code == 119 { // 'dw' -> delete word
                 // Simple word delete (spaces and text)
                 for i := 0; i < count; i++ { skip_word_right() }
                 lines[cy] = substring(lines[cy], 0, cx) // crude, but works for now
-                modified = true
+                edit_mark()
             }
         } else if op == "y" {
             if code == 121 { // 'yy' -> yank line
@@ -1034,7 +1853,7 @@ handle_vim_normal := (code) {
                 lines[cy] = ""
                 cx = 0
                 vim_insert = true
-                modified = true
+                edit_mark()
             }
         }
         return
@@ -1157,6 +1976,8 @@ process_input := () {
             if running == false return
         } else if code == 11 {
             do_settings()
+        } else if code == 7 {
+            git_menu()
         } else if code == 3 {
             copy_clipboard()
         } else if code == 22 {
@@ -1198,7 +2019,7 @@ process_input := () {
                 insert_char(code)
                 insert_char(close_code)
                 cx-- // Move cursor back inside the brackets
-                modified = true
+                edit_mark()
             } else {
                 insert_char(code)
             }
@@ -1245,6 +2066,23 @@ render := () {
     if cx < scroll_x scroll_x = cx
     if cx >= scroll_x + VIEW_W scroll_x = cx - VIEW_W + 1
 
+    // sticky scroll: when the enclosing function header is scrolled off the top, pin it in row 0.
+    // if the cursor sits on that row the view moves up one so the cursor stays visible
+    show_sticky := false
+    sticky_text := ""
+    if sticky_on {
+        sh := find_scope(cy)
+        if sh >= 0 and sh < scroll_y {
+            if cy == scroll_y and scroll_y > 0 { scroll_y-- }
+            if sh < scroll_y {
+                show_sticky = true
+                sticky_text = " " ~ trim(lines[sh])
+                if _len(sticky_text) > VIEW_W sticky_text = substring(sticky_text, 0, VIEW_W)
+                sticky_text ~= repeat_str(" ", VIEW_W - _len(sticky_text))
+            }
+        }
+    }
+
     _write(1, CSI ~ "?25l")
     avail := TERM_W - 1
     labels := []
@@ -1285,7 +2123,7 @@ render := () {
     _write(1, CSI ~ "1;1H" ~ bar)
 
     is_empty := lines.len() == 1 and lines[0].len() == 0 and current_file.len() == 0
-    title := "Vivlet 1.1.7"
+    title := "Vivlet 1.2.0"
     subtitle := "Created by Xansidev - github:XansiOnGit"
     hint := "Ctrl+T: new / open     Ctrl+B: file tree"
     mid_row := VIEW_H / 2
@@ -1299,7 +2137,10 @@ render := () {
         file_r := r + scroll_y
         printed := 0
 
-        if is_empty and r == mid_row and mid_col >= 0 {
+        if show_sticky and r == 0 {
+            row_frame ~= inverse(sticky_text)
+            printed = VIEW_W
+        } else if is_empty and r == mid_row and mid_col >= 0 {
             row_frame ~= repeat_str(" ", mid_col) ~ dim(title)
             printed = mid_col + title.len()
         } else if is_empty and r == mid_row + 1 and sub_col >= 0 {
@@ -1321,7 +2162,7 @@ render := () {
         _write(1, row_frame)
     }
 
-    hints := "^S Save  ^T New/Open  ^B Tree  ^W Close  ^N/^P Tabs  ^Q Quit"
+    hints := "^S Save  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit"
     mode_str := "INS "
     
     if vim_mode {
@@ -1389,9 +2230,23 @@ init_from_args := () {
     }
 }
 
+// waits up to ms for stdin to have data so idle ticks (autosave, resize, lone Esc) can run.
+// a pollfd is 8 bytes: fd(4) events(2) revents(2). poll is syscall 7 on x86-64,
+// anything odd falls back to the old blocking behaviour
+poll_mem := _mmap(16)
+
+input_ready := (ms) {
+    if poll_mem == null { return true }
+    for i := 0; i < 8; i++ { _poke(poll_mem + i, 0) }
+    _poke(poll_mem + 4, 1)
+    got := _exec(7, poll_mem, 1, ms, 0, 0, 0)
+    return got != 0
+}
+
 run_editor := () {
     while running {
-        data := _read(0, 4096)
+        data := ""
+        if input_ready(100) { data = _read(0, 4096) }
         if data == null or _len(data) == 0 {
             if _len(buf) == 1 {
                 buf = ""
@@ -1401,8 +2256,10 @@ run_editor := () {
                 buf = ""
             }
 
+            autosave_tick()
+
             frame_count++
-            if frame_count >= 20 {
+            if frame_count >= 3 {
                 frame_count = 0
                 if sys.sigwinch_poll() {
                     sz := sys.term_size()
@@ -1422,9 +2279,15 @@ run_editor := () {
         if running and dirty { render() }
     }
 }
+// does quite litteraly what you think it does.
+load_config()
 
+// editor init's
 init_tabs()
 init_from_args()
+
+//runs a quick startup check to see if you have missing dep's my dep resolution is kinda ass right now but it works.
+startup_check()
 
 // Native termios raw mode FINALLY NO LAG :DDDDDD!!
 sys.tty_raw()
