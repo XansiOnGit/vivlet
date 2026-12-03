@@ -2746,7 +2746,7 @@ render := () {
         _write(1, row_frame)
     }
 
-    hints := "^S Save  ^F Find  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit"
+    hints := "^S Save  ^F Find  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit  ^/ Keybinds"
     mode_str := "INS "
     
     if vim_mode {
