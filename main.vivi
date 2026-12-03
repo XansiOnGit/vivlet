@@ -1346,7 +1346,7 @@ menu_popup := () {
     if left < 1 left = 1
     last_label := "[R] (no recent folder)"
     if cfg_dirs.len > 0 { last_label = "[R] Reopen " ~ base_name(cfg_dirs[0]) ~ "/" }
-    items := ["[N] New empty tab", "[O] Open a file...", "[D] Open a folder (tree)", last_label, "", "Esc: cancel"]
+    items := ["[N] New empty tab", "[O] Open a file...", "[D] Open a folder (tree)", last_label, "[?] Keybind help", "", "Esc: cancel"]
     while true {
         draw_box(top, left, w, "New / Open", items)
         raw := _read(0, 64)
@@ -1373,6 +1373,7 @@ menu_popup := () {
         if code == 111 or code == 79 or code == 102 or code == 70 or code == 50 return 2
         if code == 100 or code == 68 or code == 51 return 3
         if code == 114 or code == 82 or code == 52 return 4
+        if code == 63 or code == 47 return 5
     }
 }
 
@@ -1458,6 +1459,7 @@ do_help := () {
     scroll := 0
     total := binds.len
 
+    clear_screen()
     while true {
         if scroll < 0 scroll = 0
         if scroll > total - vis scroll = total - vis
@@ -1472,7 +1474,7 @@ do_help := () {
                 if _len(key) == 0 and _len(desc) == 0 {
                     rows.push("")
                 } else if has_prefix(key, "---") {
-                    rows.push(bold(key))
+                    rows.push(key)
                 } else {
                     pad := key ~ repeat_str(" ", 14 - _len(key))
                     rows.push(pad ~ desc)
@@ -2504,6 +2506,8 @@ process_input := () {
             if running == false return
         } else if code == 11 {
             do_settings()
+        } else if code == 31 {
+            do_help()
         } else if code == 7 {
             git_menu()
         } else if code == 6 {
