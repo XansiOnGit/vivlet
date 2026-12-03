@@ -1,9 +1,10 @@
-// vivlet 1.2.0 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
+// vivlet 1.2.1 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
 // created by Xansidev - github:XansiOnGit
 // i was just adding features until i didn't want to anymore
 // 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
 // and a vim mode for you F r e a k s
 // 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
+// 1.2.1: search (Ctrl+F), git branch switcher. tiny update, go eat lunch.
 // May attempt
 
 #import "core/io"
@@ -106,6 +107,9 @@ tree_open := false
 tree_focus := false
 tree_sel := 0
 tree_scroll := 0
+
+// search state
+search_results := []
 
 // small helpers
 
@@ -1692,11 +1696,98 @@ git_context := (dir) {
     return [repo, hash]
 }
 
+git_branch := (dir) {
+    res := git_run(dir, "rev-parse --abbrev-ref HEAD")
+    if res[0] != 0 { return "" }
+    return trim(string(res[1]))
+}
+
+git_branches := (dir) {
+    out := []
+    res := git_run(dir, "branch --format=%(refname:short)")
+    if res[0] != 0 { return out }
+    for line in split(string(res[1]), "\n") {
+        t := trim(line)
+        if _len(t) > 0 { out.push(t) }
+    }
+    return out
+}
+
+git_checkout := (dir, branch) {
+    git_box("Git", ["Switching to " ~ branch ~ "..."])
+    res := git_run(dir, "checkout " ~ shell_quote(branch))
+    if res[0] != 0 {
+        status_msg = "Checkout failed"
+        show_output("Checkout failed", res[1])
+        return
+    }
+    status_msg = "Switched to " ~ branch ~ " (reopen tabs to see changes)"
+    show_output("Checked out", "Now on branch: " ~ branch)
+}
+
+branch_picker := (dir, branches, current) {
+    w := TERM_W - 8
+    if w > 60 w = 60
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 8
+    if vis > 14 vis = 14
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 4)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    sel := 0
+    for q := 0; q < branches.len; q++ {
+        if branches[q] == current { sel = q }
+    }
+    scroll := 0
+
+    while true {
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+        rows := []
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < branches.len {
+                mark := "  "
+                if idx == sel mark = "> "
+                tag := ""
+                if branches[idx] == current { tag = "  (current)" }
+                rows.push(mark ~ branches[idx] ~ tag)
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter checkout   Up/Down move   Esc cancel")
+        draw_box(top, left, w, "Branches", rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 return null
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 { sel-- }
+                    else if seq_final == 66 { sel++ }
+                    if sel < 0 sel = branches.len - 1
+                    if sel >= branches.len sel = 0
+                }
+            }
+        } else if code == 13 or code == 10 {
+            if sel >= 0 and sel < branches.len { return branches[sel] }
+        }
+    }
+}
+
 git_menu := () {
     dir := git_dir()
     w := 55
     if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - 5
+    top := (TERM_H / 2) - 6
     if top < 2 top = 2
     left := ((TERM_W - w - 2) / 2) + 1
     if left < 1 left = 1
@@ -1704,6 +1795,7 @@ git_menu := () {
     ctx := git_context(dir)
     repo := ctx[0]
     hash := ctx[1]
+    branch := git_branch(dir)
     
     header := dir
     if _len(repo) > 0 { 
@@ -1712,8 +1804,10 @@ git_menu := () {
     } else {
         header = header ~ " (No git repo)"
     }
+    branch_line := ""
+    if _len(branch) > 0 { branch_line = "branch: " ~ branch }
     
-    items := [header, "", "[P] Commit all and push", "[U] Push only", "[L] Pull (fast-forward)", "[S] Status", "", "Esc: cancel"]
+    items := [header, branch_line, "", "[P] Commit all and push", "[U] Push only", "[L] Pull (fast-forward)", "[B] Switch branch", "[S] Status", "", "Esc: cancel"]
     choice := 0
     while choice == 0 {
         draw_box(top, left, w, "Git", items)
@@ -1731,12 +1825,25 @@ git_menu := () {
         if code == 112 or code == 80 { choice = 1 }
         if code == 117 or code == 85 { choice = 2 }
         if code == 108 or code == 76 { choice = 3 }
+        if code == 98 or code == 66 { choice = 5 }
         if code == 115 or code == 83 { choice = 4 }
     }
 
     clear_screen()
     if choice == 1 {
         git_commit_push(dir)
+    } else if choice == 5 {
+        if git_check(dir) {
+            blist := git_branches(dir)
+            if blist.len == 0 {
+                status_msg = "No branches found"
+            } else {
+                picked := branch_picker(dir, blist, branch)
+                if picked != null and picked != branch {
+                    git_checkout(dir, picked)
+                }
+            }
+        }
     } else if git_check(dir) {
         if choice == 2 {
             save_all()
@@ -1749,6 +1856,127 @@ git_menu := () {
         } else {
             res := git_run(dir, "status -sb")
             show_output("git status", res[1])
+        }
+    }
+    clear_screen()
+    dirty = true
+}
+
+// search
+
+// find all occurrences of `needle` in current buffer.
+// each result is [row, col, preview_text]
+find_all := (needle) {
+    out := []
+    n := _len(needle)
+    if n == 0 { return out }
+    for r := 0; r < lines.len; r++ {
+        ln := lines[r]
+        L := _len(ln)
+        if L < n { continue }
+        c := 0
+        while c <= L - n {
+            hit := true
+            for k := 0; k < n; k++ {
+                if ln.char_at(c + k) != needle.char_at(k) { hit = false; break }
+            }
+            if hit {
+                preview := trim(ln)
+                if _len(preview) > 60 { preview = substring(preview, 0, 60) ~ "…" }
+                out.push([r, c, preview])
+                c += n
+            } else {
+                c++
+            }
+        }
+    }
+    return out
+}
+
+search_picker := (query, results) {
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 8
+    if vis > 14 vis = 14
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 4)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    sel := 0
+    scroll := 0
+    total := results.len
+
+    while true {
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+        rows := []
+        rows.push(string(total) ~ " match(es) for \"" ~ query ~ "\"")
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < total {
+                mark := "  "
+                if idx == sel mark = "> "
+                r := results[idx][0]
+                c := results[idx][1]
+                preview := results[idx][2]
+                tag := "  " ~ string(r + 1) ~ ":" ~ string(c + 1) ~ "  "
+                rows.push(mark ~ tag ~ preview)
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter jump   Up/Down move   Esc cancel")
+        draw_box(top, left, w, "Search results", rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 return null
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 { sel-- }
+                    else if seq_final == 66 { sel++ }
+                    if sel < 0 sel = total - 1
+                    if sel >= total sel = 0
+                }
+            }
+        } else if code == 13 or code == 10 {
+            if total > 0 and sel >= 0 and sel < total { return results[sel] }
+        }
+    }
+}
+
+do_search := () {
+    save_tab()
+    q := prompt_text("Search: ", "")
+    if q == null or _len(q) == 0 {
+        status_msg = "Search cancelled"
+        clear_screen()
+        dirty = true
+        return
+    }
+    res := find_all(q)
+    if res.len == 0 {
+        status_msg = "No matches for \"" ~ q ~ "\""
+        clear_screen()
+        dirty = true
+        return
+    }
+    pick := search_picker(q, res)
+    if pick != null {
+        r := pick[0]
+        c := pick[1]
+        if r >= 0 and r < lines.len {
+            cy = r
+            if c > lines[cy].len c = lines[cy].len
+            cx = c
+            status_msg = "Jumped to match in line " ~ string(r + 1)
         }
     }
     clear_screen()
@@ -1885,6 +2113,12 @@ vim_command_line := () {
         open_path(substring(cmd, 2, _len(cmd)))
     } else if cmd == "git" {
         git_menu()
+    } else if has_prefix(cmd, "/") {
+        q := substring(cmd, 1, _len(cmd))
+        if _len(q) > 0 {
+            res := find_all(q)
+            if res.len > 0 { cy = res[0][0]; cx = res[0][1] }
+        }
     }
     dirty = true
 }
@@ -2157,6 +2391,8 @@ process_input := () {
             do_settings()
         } else if code == 7 {
             git_menu()
+        } else if code == 6 {
+            do_search()
         } else if code == 3 {
             copy_clipboard()
         } else if code == 22 {
@@ -2351,9 +2587,9 @@ render := () {
     _write(1, CSI ~ "1;1H" ~ bar)
 
     is_empty := lines.len() == 1 and lines[0].len() == 0 and current_file.len() == 0
-    title := "Vivlet 1.2.0"
+    title := "Vivlet 1.2.1"
     subtitle := "Created by Xansidev - github:XansiOnGit"
-    hint := "Ctrl+T: new / open     Ctrl+B: file tree"
+    hint := "Ctrl+T: new / open     Ctrl+B: file tree     Ctrl+F: search"
     mid_row := VIEW_H / 2
     mid_col := (VIEW_W - title.len()) / 2
     sub_col := (VIEW_W - subtitle.len()) / 2
@@ -2391,7 +2627,7 @@ render := () {
         _write(1, row_frame)
     }
 
-    hints := "^S Save  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit"
+    hints := "^S Save  ^F Find  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit"
     mode_str := "INS "
     
     if vim_mode {
