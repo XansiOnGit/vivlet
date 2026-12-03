@@ -4,6 +4,7 @@
 // 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
 // and a vim mode for you F r e a k s
 // 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
+// May attempt
 
 #import "core/io"
 #import "core/strings"
@@ -28,6 +29,13 @@ scroll_x := 0
 scroll_y := 0
 current_file := ""
 modified := false
+
+// window state for massive files being rendered as an issue...
+win_start_line := 0
+win_total_lines := 0
+win_offsets := []
+win_fd := -1
+win_path := ""
 
 // settings, saved in ~/.config/vivlet/editor.toml
 autosave_on := false
@@ -56,6 +64,13 @@ VIEW_W := 60
 VIEW_H := 20
 TW := 28
 ED_X := 1
+
+// Context menu state
+ctx_menu_open := false
+ctx_menu_x := 0
+ctx_menu_y := 0
+ctx_menu_items := []
+ctx_menu_sel := 0
 
 // input state
 buf := ""
@@ -93,10 +108,6 @@ tree_sel := 0
 tree_scroll := 0
 
 // small helpers
-
-clamp_cx := () {
-    if cx > lines[cy].len cx = lines[cy].len
-}
 
 repeat_str := (s, count) {
     if count <= 0 return ""
@@ -193,6 +204,23 @@ shell_quote := (s) {
         }
     }
     return out ~ rune(39)
+}
+
+// File system helpers stuff like that i needed it :p
+fs_touch := (path) {
+    _run("touch " ~ shell_quote(path))
+}
+
+fs_mkdir := (path) {
+    _run("mkdir -p " ~ shell_quote(path))
+}
+
+fs_rm := (path) {
+    _run("rm -rf " ~ shell_quote(path))
+}
+
+fs_mv := (src, dest) {
+    _run("mv " ~ shell_quote(src) ~ " " ~ shell_quote(dest))
 }
 
 // sticky scroll helpers
@@ -303,46 +331,6 @@ confirm := (msg) {
     }
 }
 
-// small blocking alert box for dependencies
-alert_box := (title, lines) {
-    w := 50
-    if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - (lines.len / 2) - 1
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
-    
-    rows := []
-    for l in lines { rows.push(l) }
-    rows.push("")
-    rows.push("Press any key to continue")
-    
-    while true {
-        draw_box(top, left, w, title, rows)
-        raw := _read(0, 64)
-        if raw != null and _len(raw) > 0 { break }
-    }
-    clear_screen()
-}
-
-startup_check := () {
-    // Check if gh is even installed hopefully this works on all linux based systems.
-    res := sys.capture("command -v gh")
-    if res[0] != 0 {
-        eprintln("Please install git cli using your operating systems package manager")
-        exit(1)
-    }
-    
-    // Check if authenticated to glt cli thingy majigy
-    auth := sys.capture("gh auth status 2>&1")
-    if auth[0] != 0 {
-        alert_box("Dependency Check", [
-            "GitHub CLI is installed, but you are not signed in.",
-            "Please sign into git using: gh auth login"
-        ])
-    }
-}
-
 // config: all of it lives in ~/.config/vivlet/editor.toml
 
 cfg_bool := (node, key, fallback) {
@@ -376,6 +364,34 @@ cfg_push := (list, item, cap) {
     return out
 }
 
+// small blocking alert box for dependencies
+alert_box := (title, lines) {
+    println("\n--- " ~ title ~ " ---")
+    for l in lines { println(l) }
+    print("\nPress any key to continue...")
+    while true {
+        raw := _read(0, 64)
+        if raw != null and _len(raw) > 0 { break }
+    }
+    clear_screen()
+}
+
+startup_check := () {
+    res := sys.capture("command -v gh")
+    if res[0] != 0 {
+        eprintln("Please install git cli using your operating systems package manager")
+        exit(1)
+    }
+    
+    auth := sys.capture("gh auth status > /dev/null 2>&1")
+    if auth[0] != 0 {
+        alert_box("Dependency Check", [
+            "GitHub CLI is installed, but you are not signed in.",
+            "Please sign into git using: gh auth login"
+        ])
+    }
+}
+
 save_config := () {
     if cfg_locked or _len(cfg_path) == 0 { return }
     settings := [
@@ -395,7 +411,6 @@ save_config := () {
     file_write(cfg_path, toml_stringify(doc))
 }
 
-// a broken editor.toml locks saving so hand edits are never overwritten
 load_config := () {
     cfg_dir = sys.expand_path("~/.config/vivlet")
     cfg_path = cfg_dir ~ "/editor.toml"
@@ -450,9 +465,47 @@ save_tab := () {
     tab_mod[cur_tab] = modified
 }
 
+read_file_rows := (path) {
+    lossy_flag = false
+    out := []
+    fd := _open(path, "r")
+    if fd == -1 { return [""] }
+    
+    current_line := ""
+    while true {
+        chunk := _read(fd, 32768)
+        if chunk == null or _len(chunk) == 0 { break }
+        
+        n := _len(chunk)
+        for i := 0; i < n; i++ {
+            c := chunk.char_at(i)
+            if c == "\n" {
+                out.push(current_line)
+                current_line = ""
+            } else {
+                current_line ~= c
+            }
+        }
+    }
+    
+    if _len(current_line) > 0 {
+        out.push(current_line)
+    }
+    
+    _close(fd)
+    if out.len() == 0 { return [""] }
+    return out
+}
+
 load_tab := (n) {
     cur_tab = n
     lines = tab_lines[n]
+    
+    if lines.len() == 1 and lines[0].len() == 0 and _len(tab_paths[n]) > 0 {
+        lines = read_file_rows(tab_paths[n])
+        tab_lines[n] = lines
+    }
+    
     cx = tab_cx[n]
     cy = tab_cy[n]
     scroll_x = tab_sx[n]
@@ -540,16 +593,6 @@ close_tab := (t) {
 
 // file io
 
-read_file_rows := (path) {
-    lossy_flag = false
-    res := file_lines(path)
-    if res == null { return [""] }
-    if res.len() == 0 { return [""] }
-    if res[res.len() - 1] == "" { res.take(res.len() - 1) }
-    if res.len() == 0 return [""]
-    return res
-}
-
 open_path := (path) {
     for t := 0; t < tab_paths.len; t++ {
         found := tab_paths[t]
@@ -570,7 +613,7 @@ open_path := (path) {
     cfg_note_file(path)
 }
 
-// file tree (now using native sys.list_dir)
+// file tree
 
 is_expanded := (p) {
     for x := 0; x < tree_expanded.len; x++ {
@@ -581,7 +624,7 @@ is_expanded := (p) {
 
 tree_add := (dir, depth) {
     if tree_name.len > 3000 return
-    entries := sys.list_dir(dir) // Native sys.list_dir
+    entries := sys.list_dir(dir) 
     if entries == null return
 
     dirs := []
@@ -626,12 +669,18 @@ tree_rebuild := () {
 }
 
 write_rows := (path, rows) {
-    out := ""
-    for r := 0; r < rows.len(); r++ {
-        out ~= rows[r]
-        if r < rows.len() - 1 out ~= "\n"
+    fd := _open(path, "w")
+    if fd == -1 { 
+        status_msg = "Failed to open file for saving: " ~ path
+        return 
     }
-    file_write(path, out)
+    for r := 0; r < rows.len(); r++ {
+        _write(fd, rows[r])
+        if r < rows.len() - 1 {
+            _write(fd, "\n")
+        }
+    }
+    _close(fd)
 }
 
 save_to_disk := (path) {
@@ -700,20 +749,8 @@ parse_csi := (s, i) {
     return 0
 }
 
-nav_editor := (f) {
-    if f == 65 {
-        if cy > 0 { cy--; clamp_cx() }
-    } else if f == 66 {
-        if cy < lines.len - 1 { cy++; clamp_cx() }
-    } else if f == 68 {
-        if cx > 0 { cx-- } else if cy > 0 { cy--; cx = lines[cy].len }
-    } else if f == 67 {
-        if cx < lines[cy].len { cx++ } else if cy < lines.len - 1 { cy++; cx = 0 }
-    } else if f == 72 {
-        cx = 0
-    } else if f == 70 {
-        cx = lines[cy].len
-    }
+clamp_cx := () {
+    if cx > lines[cy].len cx = lines[cy].len
 }
 
 do_backspace := () {
@@ -799,22 +836,17 @@ paste_char := (code) {
     }
 }
 
-// only really works on wayland may change.
-
 copy_clipboard := () {
     if _len(lines[cy]) == 0 return
-    // Send the current line to the clipboard
     sys.feed("wl-copy", lines[cy])
     status_msg = "Copied line to clipboard"
     dirty = true
 }
 
 paste_clipboard := () {
-    // Use a temp file to avoid the 64KB Vivi string limit because it seems that it will directly crash a program.
     sys.redirect("wl-paste", "/tmp/vivlet_paste.tmp")
     
     if file_exists("/tmp/vivlet_paste.tmp") {
-        // Read it safely using file_lines which handles chunking
         pasted_lines := file_lines("/tmp/vivlet_paste.tmp")
         
         if pasted_lines != null and pasted_lines.len() > 0 {
@@ -823,7 +855,6 @@ paste_clipboard := () {
                 for c := 0; c < _len(line_text); c++ {
                     insert_char(i32(rune(line_text.char_at(c))))
                 }
-                // if it's not the last line, press return... enter, potato, potahto.
                 if i < pasted_lines.len() - 1 {
                     insert_newline(false)
                 }
@@ -831,7 +862,6 @@ paste_clipboard := () {
             status_msg = "Pasted from clipboard"
             dirty = true
         }
-        // Cleanup
         _run("rm /tmp/vivlet_paste.tmp")
     }
 }
@@ -841,9 +871,7 @@ skip_word_left := () {
         if cy > 0 { cy--; cx = lines[cy].len }
         return
     }
-    // Move left while previous chars are spaces
     while cx > 0 and lines[cy].char_at(cx - 1) == " " { cx-- }
-    // Move left until we hit a space again
     while cx > 0 and lines[cy].char_at(cx - 1) != " " { cx-- }
 }
 
@@ -852,9 +880,7 @@ skip_word_right := () {
         if cy < lines.len - 1 { cy++; cx = 0 }
         return
     }
-    // Move right while current chars are NOT spaces vim shi
     while cx < lines[cy].len and lines[cy].char_at(cx) != " " { cx++ }
-    // Move right while we ARE on spaces
     while cx < lines[cy].len and lines[cy].char_at(cx) == " " { cx++ }
 }
 
@@ -863,6 +889,22 @@ page_move := (d) {
     if cy < 0 cy = 0
     if cy > lines.len - 1 cy = lines.len - 1
     clamp_cx()
+}
+
+nav_editor := (f) {
+    if f == 65 {
+        if cy > 0 { cy--; clamp_cx() }
+    } else if f == 66 {
+        if cy < lines.len - 1 { cy++; clamp_cx() }
+    } else if f == 68 {
+        if cx > 0 { cx-- } else if cy > 0 { cy--; cx = lines[cy].len }
+    } else if f == 67 {
+        if cx < lines[cy].len { cx++ } else if cy < lines.len - 1 { cy++; cx = 0 }
+    } else if f == 72 {
+        cx = 0
+    } else if f == 70 {
+        cx = lines[cy].len
+    }
 }
 
 nav_final := (f) {
@@ -952,9 +994,6 @@ default_dir := () {
     return ""
 }
 
-// file picker. mode is "file" or "dir", returns the chosen path or null.
-// rows live in pk_label / pk_kind / pk_path, kinds:
-// 0 use this folder, 1 parent, 2 folder, 3 file, 4 recent folder, 5 recent file
 pk_build := (dir, mode, recent_view) {
     pk_label = []
     pk_kind = []
@@ -1205,16 +1244,76 @@ do_open_file := () {
     dirty = true
 }
 
-tree_click := (row) {
+new_file_in_tree := (dir) {
+    p := prompt_text("New file name: ", "")
+    if p != null and _len(p) > 0 {
+        fs_touch(join_path(dir, p))
+        tree_rebuild()
+    }
+}
+
+new_folder_in_tree := (dir) {
+    p := prompt_text("New folder name: ", "")
+    if p != null and _len(p) > 0 {
+        fs_mkdir(join_path(dir, p))
+        tree_rebuild()
+    }
+}
+
+rename_tree_item := (k) {
+    if k < 0 or k >= tree_name.len return
+    old := tree_name[k]
+    p := prompt_text("Rename to: ", old)
+    if p != null and _len(p) > 0 and p != old {
+        old_path := tree_path[k]
+        new_path := join_path(parent_dir(old_path), p)
+        fs_mv(old_path, new_path)
+        tree_rebuild()
+    }
+}
+
+delete_tree_item := (k) {
+    if k < 0 or k >= tree_name.len return
+    if confirm("Delete " ~ tree_name[k] ~ "?") == true {
+        fs_rm(tree_path[k])
+        tree_rebuild()
+    }
+}
+
+open_context_menu := (mx, my, k) {
+    ctx_menu_open = true
+    ctx_menu_x = mx
+    ctx_menu_y = my
+    ctx_menu_items = []
+    
+    if k < 0 or k >= tree_name.len {
+        ctx_menu_items = ["New File", "New Folder"]
+    } else if tree_isdir[k] == true {
+        ctx_menu_items = ["New File", "New Folder", "Rename", "Delete"]
+    } else {
+        ctx_menu_items = ["Rename", "Delete"]
+    }
+}
+
+tree_click := (row, is_right) {
     if row == 0 {
-        do_open_folder()
+        if is_right {
+            open_context_menu(0, 0, -1)
+        } else {
+            do_open_folder()
+        }
         return
     }
     k := tree_scroll + row - 1
     if k >= 0 and k < tree_name.len {
         tree_sel = k
         tree_focus = true
-        tree_activate(k)
+        
+        if is_right {
+            open_context_menu(0, 0, k)
+        } else {
+            tree_activate(k)
+        }
     }
 }
 
@@ -1276,6 +1375,7 @@ menu_popup := () {
 do_menu := () {
     choice := menu_popup()
     if choice == 1 {
+        lines = [""]
         add_tab("", new_rows())
         status_msg = "New empty tab"
     } else if choice == 2 {
@@ -1293,7 +1393,6 @@ do_menu := () {
     dirty = true
 }
 
-// settings popup. Up/Down picks, Enter toggles, Left/Right changes the delay
 do_settings := () {
     w := 52
     if w > TERM_W - 2 w = TERM_W - 2
@@ -1427,8 +1526,6 @@ do_quit := () {
     }
 }
 
-// autosave: writes every named tab that has changes once you stop typing
-
 save_all := () {
     save_tab()
     written := 0
@@ -1457,7 +1554,7 @@ autosave_tick := () {
     dirty = true
 }
 
-// git: every command goes through sh so stderr can be merged into the output
+// git
 
 git_dir := () {
     if _len(current_file) > 0 {
@@ -1485,14 +1582,22 @@ git_box := (title, rows) {
     draw_box(top, left, w, title, rows)
 }
 
-// shows the last lines of some command output until a key is pressed
 show_output := (title, text) {
     parts := split(string(text), "\n")
     rows := []
     first := parts.len - 12
     if first < 0 first = 0
     for q := first; q < parts.len; q++ {
-        if _len(parts[q]) > 0 { rows.push(parts[q]) }
+        if _len(parts[q]) > 0 {
+            line := parts[q]
+            if has_prefix(line, "+") and !has_prefix(line, "+++") {
+                rows.push(green(line))
+            } else if has_prefix(line, "-") and !has_prefix(line, "---") {
+                rows.push(red(line))
+            } else {
+                rows.push(line)
+            }
+        }
     }
     if rows.len == 0 { rows.push("(no output)") }
     rows.push("")
@@ -1562,16 +1667,13 @@ git_commit_push := (dir) {
     git_do_push(dir)
 }
 
-// git context just basically shows litteraly only context of the repo you are in and commit hash and such.
 git_context := (dir) {
     repo := ""
     hash := ""
     
-    // Get remote URL
     remote := git_run(dir, "remote get-url origin")
     if remote[0] == 0 {
         raw_url := trim(string(remote[1]))
-        // Clean up git@github.com:owner/repo.git into https://github.com/owner/repo maybe ill change for clarity :p
         if has_prefix(raw_url, "git@") {
             raw_url = replace(raw_url, ":", "/")
             raw_url = replace(raw_url, "git@", "https://")
@@ -1582,7 +1684,6 @@ git_context := (dir) {
         repo = raw_url
     }
     
-    // Get short hash
     h := git_run(dir, "rev-parse --short HEAD")
     if h[0] == 0 {
         hash = trim(string(h[1]))
@@ -1590,8 +1691,6 @@ git_context := (dir) {
     
     return [repo, hash]
 }
-
-// overall github menu
 
 git_menu := () {
     dir := git_dir()
@@ -1602,7 +1701,6 @@ git_menu := () {
     left := ((TERM_W - w - 2) / 2) + 1
     if left < 1 left = 1
     
-    // fetch le repo info
     ctx := git_context(dir)
     repo := ctx[0]
     hash := ctx[1]
@@ -1668,6 +1766,22 @@ tab_click := (mx) {
 }
 
 handle_mouse := (b, mx, my, press) {
+    if ctx_menu_open and press {
+        if mx >= ctx_menu_x and mx <= ctx_menu_x + 24 and my >= ctx_menu_y and my <= ctx_menu_y + ctx_menu_items.len + 1 {
+            idx := my - ctx_menu_y - 1
+            if idx >= 0 and idx < ctx_menu_items.len {
+                ctx_menu_sel = idx
+                if ctx_menu_items[idx] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
+                else if ctx_menu_items[idx] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
+                else if ctx_menu_items[idx] == "Rename" { rename_tree_item(tree_sel) }
+                else if ctx_menu_items[idx] == "Delete" { delete_tree_item(tree_sel) }
+            }
+        }
+        ctx_menu_open = false
+        dirty = true
+        return
+    }
+
     if b >= 64 and b < 128 {
         if tree_open and mx <= TW {
             if b % 2 == 0 { tree_scroll -= 3 } else { tree_scroll += 3 }
@@ -1682,6 +1796,7 @@ handle_mouse := (b, mx, my, press) {
         }
         return
     }
+    
     if press == false return
     if b >= 32 or b % 4 != 0 return
 
@@ -1689,7 +1804,7 @@ handle_mouse := (b, mx, my, press) {
         tab_click(mx)
     } else if my >= 2 and my <= VIEW_H + 1 {
         if tree_open and mx <= TW {
-            tree_click(my - 2)
+            tree_click(my - 2, b == 2) 
         } else if tree_open == false or mx > TW + 1 {
             tree_focus = false
             ny := (my - 2) + scroll_y
@@ -1742,7 +1857,6 @@ handle_csi := () {
         return
     }
 
-    // Ctrl + Left/Right for word skipping (usually ESC [ 1 ; 5 D / C)
     if p == "1;5" {
         if f == 68 {
             if tree_focus { tree_nav(68) } else { skip_word_left() }
@@ -1754,12 +1868,9 @@ handle_csi := () {
         }
     }
 
-    // Ctrl + Backspace (usually ESC [ 127 ; 5 u or just handled by OS as a different sequence "works on my machine")
-    // Standard Home/End/Arrows
     if f == 126 { nav_tilde(p) } else { nav_final(f) }
 }
 
-// cl(i maybe?) for said handle_vim_normal function.
 vim_command_line := () {
     cmd := prompt_text(":", "")
     if cmd == null return
@@ -1778,11 +1889,9 @@ vim_command_line := () {
     dirty = true
 }
 
-//massive engine so that vim can be used and feel nicer than just keybind stuff.
 handle_vim_normal := (code) {
     c := string(rune(code))
     
-    // Handle numbers for counts (1-9, then 0)
     if code >= 49 and code <= 57 {
         vim_pending_count ~= c
         status_msg = vim_pending_count
@@ -1793,29 +1902,26 @@ handle_vim_normal := (code) {
         return
     }
 
-    // Parse the count (default to 1)
     count := 1
     if _len(vim_pending_count) > 0 {
         count = i32(vim_pending_count)
         vim_pending_count = ""
     }
 
-    // VISUAL MODE
     if vim_visual {
-        if code == 27 { // Esc -> exit visual
+        if code == 27 {
             vim_visual = false
             status_msg = "NORMAL"
-        } else if code == 100 { // 'd' -> delete selection (line for now)
+        } else if code == 100 {
             vim_visual = false
             lines[cy] = ""
             cx = 0
             edit_mark()
-        } else if code == 121 { // 'y' -> yank selection
+        } else if code == 121 {
             vim_visual = false
             vim_register = lines[cy]
             status_msg = "Yanked line"
         } 
-        // Movement in visual mode
         else if code == 104 { nav_editor(68) } 
         else if code == 108 { nav_editor(67) } 
         else if code == 106 { nav_editor(66) } 
@@ -1823,13 +1929,12 @@ handle_vim_normal := (code) {
         return
     }
 
-    // OPERATORS (d, y, c) whatever they need
     if vim_operator != "" {
         op := vim_operator
         vim_operator = ""
         
         if op == "d" {
-            if code == 100 { // 'dd' -> delete line
+            if code == 100 {
                 for i := 0; i < count; i++ {
                     lines.take(cy)
                     if lines.len() == 0 { lines.push("") }
@@ -1837,19 +1942,18 @@ handle_vim_normal := (code) {
                 }
                 cx = 0
                 edit_mark()
-            } else if code == 119 { // 'dw' -> delete word
-                // Simple word delete (spaces and text)
+            } else if code == 119 {
                 for i := 0; i < count; i++ { skip_word_right() }
-                lines[cy] = substring(lines[cy], 0, cx) // crude, but works for now
+                lines[cy] = substring(lines[cy], 0, cx)
                 edit_mark()
             }
         } else if op == "y" {
-            if code == 121 { // 'yy' -> yank line
+            if code == 121 {
                 vim_register = lines[cy]
                 status_msg = "Yanked " ~ string(count) ~ " line(s)"
             }
         } else if op == "c" {
-            if code == 99 { // 'cc' -> change line
+            if code == 99 {
                 lines[cy] = ""
                 cx = 0
                 vim_insert = true
@@ -1859,56 +1963,53 @@ handle_vim_normal := (code) {
         return
     }
 
-    // NORMAL MODE
-    if code == 105 { // 'i' -> Insert
+    if code == 105 {
         vim_insert = true
         status_msg = "-- INSERT --"
-    } else if code == 97 { // 'a' -> Append
+    } else if code == 97 {
         if cx < lines[cy].len { cx++ }
         vim_insert = true
         status_msg = "-- INSERT --"
-    } else if code == 65 { // 'A' -> Append End
+    } else if code == 65 {
         cx = lines[cy].len
         vim_insert = true
         status_msg = "-- INSERT --"
-    } else if code == 73 { // 'I' -> Insert Start
+    } else if code == 73 {
         cx = 0
         vim_insert = true
         status_msg = "-- INSERT --"
-    } else if code == 111 { // 'o' -> Open below
+    } else if code == 111 {
         nav_editor(66) 
         insert_newline(false)
         vim_insert = true
-    } else if code == 79 { // 'O' -> Open above
+    } else if code == 79 {
         insert_newline(false)
         nav_editor(65) 
         vim_insert = true
     } 
-    // Navigation
-    else if code == 104 { // 'h'
+    else if code == 104 {
         for i := 0; i < count; i++ { nav_editor(68) }
-    } else if code == 106 { // 'j'
+    } else if code == 106 {
         for i := 0; i < count; i++ { nav_editor(66) }
-    } else if code == 107 { // 'k'
+    } else if code == 107 {
         for i := 0; i < count; i++ { nav_editor(65) }
-    } else if code == 108 { // 'l'
+    } else if code == 108 {
         for i := 0; i < count; i++ { nav_editor(67) }
-    } else if code == 119 { // 'w'
+    } else if code == 119 {
         for i := 0; i < count; i++ { skip_word_right() }
-    } else if code == 98 { // 'b'
+    } else if code == 98 {
         for i := 0; i < count; i++ { skip_word_left() }
-    } else if code == 48 { // '0'
+    } else if code == 48 {
         cx = 0 
-    } else if code == 36 { // '$'
+    } else if code == 36 {
         cx = lines[cy].len 
-    } else if code == 71 { // 'G'
+    } else if code == 71 {
         cy = lines.len - 1
         cx = 0
     }
-    // Editing
-    else if code == 120 { // 'x'
+    else if code == 120 {
         for i := 0; i < count; i++ { do_delete() }
-    } else if code == 112 { // 'p'
+    } else if code == 112 {
         if _len(vim_register) > 0 {
             insert_newline(false)
             for i := 0; i < _len(vim_register); i++ {
@@ -1917,18 +2018,40 @@ handle_vim_normal := (code) {
             status_msg = "Pasted"
         }
     }
-    // Operators
-    else if code == 100 { vim_operator = "d" } // 'd'
-    else if code == 121 { vim_operator = "y" } // 'y'
-    else if code == 99 { vim_operator = "c" }  // 'c'
-    // Visual
-    else if code == 118 { vim_visual = true; status_msg = "-- VISUAL --" } // 'v'
-    // Command line
-    else if code == 58 { // ':'
-        vim_command_line()
-    }
+    else if code == 100 { vim_operator = "d" }
+    else if code == 121 { vim_operator = "y" }
+    else if code == 99 { vim_operator = "c" }
+    else if code == 118 { vim_visual = true; status_msg = "-- VISUAL --" }
+    else if code == 58 { vim_command_line() }
     
     dirty = true
+}
+
+draw_ctx_menu := () {
+    if ctx_menu_open == false { return }
+    
+    #scope local {
+        menu_w := 24
+        menu_h := ctx_menu_items.len + 2
+        
+        cursor_to(ctx_menu_y, ctx_menu_x)
+        print("┌" ~ repeat_str("─", menu_w - 2) ~ "┐")
+        
+        for i := 0; i < ctx_menu_items.len; i++ {
+            cursor_to(ctx_menu_y + 1 + i, ctx_menu_x)
+            item_text := ctx_menu_items[i]
+            padded := item_text ~ repeat_str(" ", menu_w - 3 - _len(item_text))
+            
+            if i == ctx_menu_sel {
+                print("│ " ~ inverse(padded) ~ "│")
+            } else {
+                print("│ " ~ padded ~ "│")
+            }
+        }
+        
+        cursor_to(ctx_menu_y + menu_h - 1, ctx_menu_x)
+        print("└" ~ repeat_str("─", menu_w - 2) ~ "┘")
+    }
 }
 
 process_input := () {
@@ -1940,11 +2063,36 @@ process_input := () {
         code := i32(rune(buf.char_at(idx)))
 
         if code == 27 {
-            if idx + 1 >= n { break }
+            if idx + 1 >= n {
+                if ctx_menu_open {
+                    ctx_menu_open = false
+                    dirty = true
+                    idx++
+                    continue
+                }
+                break
+            }
+            
             nxt := buf.char_at(idx + 1)
             if nxt == "[" {
                 used := parse_csi(buf, idx)
                 if used == 0 { break }
+                
+                if ctx_menu_open {
+                    f := seq_final
+                    if f == 65 {
+                        ctx_menu_sel--
+                        if ctx_menu_sel < 0 ctx_menu_sel = ctx_menu_items.len - 1
+                        draw_ctx_menu()
+                    } else if f == 66 {
+                        ctx_menu_sel++
+                        if ctx_menu_sel >= ctx_menu_items.len ctx_menu_sel = 0
+                        draw_ctx_menu()
+                    }
+                    idx += used
+                    continue
+                }
+                
                 handle_csi()
                 idx += used
             } else if nxt == "O" {
@@ -1952,9 +2100,41 @@ process_input := () {
                 if in_paste == false { nav_final(i32(rune(buf.char_at(idx + 2)))) }
                 idx += 3
             } else {
-                if in_paste == false { handle_esc_key() }
+                if in_paste == false { 
+                    if ctx_menu_open {
+                        ctx_menu_open = false
+                        dirty = true
+                    } else {
+                        handle_esc_key() 
+                    }
+                }
                 idx++
             }
+            continue
+        }
+        
+        if ctx_menu_open {
+            if code == 13 or code == 10 {
+                if ctx_menu_sel == 0 {
+                    if ctx_menu_items[0] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
+                    else { rename_tree_item(tree_sel) }
+                } else if ctx_menu_sel == 1 {
+                    if ctx_menu_items[1] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
+                    else { delete_tree_item(tree_sel) }
+                } else if ctx_menu_sel == 2 { rename_tree_item(tree_sel) }
+                else if ctx_menu_sel == 3 { delete_tree_item(tree_sel) }
+                ctx_menu_open = false
+                dirty = true
+            } else if code == 107 {
+                ctx_menu_sel--
+                if ctx_menu_sel < 0 ctx_menu_sel = ctx_menu_items.len - 1
+                draw_ctx_menu()
+            } else if code == 106 {
+                ctx_menu_sel++
+                if ctx_menu_sel >= ctx_menu_items.len ctx_menu_sel = 0
+                draw_ctx_menu()
+            }
+            idx++
             continue
         }
 
@@ -1964,7 +2144,6 @@ process_input := () {
             continue
         }
 
-        // Vim flop "Normal" Mode intercept, whatever you wanna call it :3
         if vim_mode and !vim_insert {
             handle_vim_normal(code)
             idx++
@@ -1997,15 +2176,34 @@ process_input := () {
         } else if code == 16 {
             next_tab(0 - 1)
         } else if tree_focus {
-            if code == 13 or code == 10 { tree_activate(tree_sel) }
+            if code == 13 or code == 10 { 
+                tree_activate(tree_sel) 
+            } else if code == 14 {
+                if tree_name.len > 0 and tree_isdir[tree_sel] { 
+                    new_file_in_tree(tree_path[tree_sel]) 
+                } else { 
+                    new_file_in_tree(parent_dir(tree_path[tree_sel])) 
+                }
+            } else if code == 6 {
+                if tree_name.len > 0 and tree_isdir[tree_sel] { 
+                    new_folder_in_tree(tree_path[tree_sel]) 
+                } else { 
+                    new_folder_in_tree(parent_dir(tree_path[tree_sel])) 
+                }
+            } else if code == 18 {
+                rename_tree_item(tree_sel)
+            } else if code == 4 {
+                delete_tree_item(tree_sel)
+            } else if code == 109 {
+                open_context_menu(2, 2, tree_sel)
+            }
         } else if code == 13 or code == 10 {
             insert_newline(true)
         } else if code == 127 or code == 8 {
             do_backspace()
-        } else if code >= 32 and code <= 126 { // printable ASCII, autoclose pairs
+        } else if code >= 32 and code <= 126 {
             close_code := matching_close(code)
 
-            // Use char_at() instead of [] to avoid the Vivi string indexing bug!
             is_skipping := false
             if single and is_closing_char(code) and cx < lines[cy].len {
                 if i32(rune(lines[cy].char_at(cx))) == code {
@@ -2018,7 +2216,7 @@ process_input := () {
             } else if single and close_code != 0 {
                 insert_char(code)
                 insert_char(close_code)
-                cx-- // Move cursor back inside the brackets
+                cx--
                 edit_mark()
             } else {
                 insert_char(code)
@@ -2034,8 +2232,12 @@ process_input := () {
 tree_row := (r) {
     text := ""
     style := 0
+    visible_len := 0
+    
     if r == 0 {
-        text = " " ~ base_name(tree_root) ~ "/"
+        name := base_name(tree_root) ~ "/"
+        text = " " ~ name
+        visible_len = _len(text)
         style = 2
     } else {
         k := tree_scroll + r - 1
@@ -2044,12 +2246,40 @@ tree_row := (r) {
             if tree_isdir[k] == true {
                 if is_expanded(tree_path[k]) { marker = "v " } else { marker = "> " }
             }
-            text = " " ~ repeat_str("  ", tree_depth[k]) ~ marker ~ tree_name[k]
+            
+            name := tree_name[k]
+            color_name := name
+            
+            if tree_isdir[k] == true {
+                if name == ".git" {
+                    color_name = rgb(255, 128, 0, name)
+                } else if name == ".vscode" {
+                    color_name = rgb(135, 206, 250, name)
+                } else {
+                    color_name = blue(name)
+                }
+            } else {
+                if has_prefix(name, "README") {
+                    color_name = gray(name)
+                }
+            }
+            
+            indent := repeat_str("  ", tree_depth[k])
+            text = " " ~ indent ~ marker ~ color_name
+            
+            visible_len = 1 + (tree_depth[k] * 2) + _len(marker) + _len(name)
+            
             if k == tree_sel style = 1
         }
     }
-    if _len(text) > TW text = substring(text, 0, TW)
-    text ~= repeat_str(" ", TW - _len(text))
+    
+    if visible_len > TW {
+        text = substring(text, 0, TW) 
+        visible_len = TW
+    }
+    
+    text ~= repeat_str(" ", TW - visible_len)
+    
     if style == 2 return bold(text) ~ "│"
     if style == 1 {
         if tree_focus return inverse(text) ~ "│"
@@ -2066,8 +2296,6 @@ render := () {
     if cx < scroll_x scroll_x = cx
     if cx >= scroll_x + VIEW_W scroll_x = cx - VIEW_W + 1
 
-    // sticky scroll: when the enclosing function header is scrolled off the top, pin it in row 0.
-    // if the cursor sits on that row the view moves up one so the cursor stays visible
     show_sticky := false
     sticky_text := ""
     if sticky_on {
@@ -2134,6 +2362,7 @@ render := () {
     for r := 0; r < VIEW_H; r++ {
         row_frame := CSI ~ "{r + 2};1H"
         if tree_open { row_frame ~= tree_row(r) }
+        
         file_r := r + scroll_y
         printed := 0
 
@@ -2166,13 +2395,9 @@ render := () {
     mode_str := "INS "
     
     if vim_mode {
-        if vim_visual {
-            mode_str = "-- VISUAL -- "
-        } else if vim_insert {
-            mode_str = "-- INSERT -- "
-        } else {
-            mode_str = "-- NORMAL -- "
-        }
+        if vim_visual { mode_str = "-- VISUAL -- " }
+        else if vim_insert { mode_str = "-- INSERT -- " }
+        else { mode_str = "-- NORMAL -- " }
         if _len(vim_pending_count) > 0 { mode_str = mode_str ~ vim_pending_count }
         if _len(vim_operator) > 0 { mode_str = mode_str ~ vim_operator }
     }
@@ -2192,11 +2417,13 @@ render := () {
         screen_x := (cx - scroll_x) + ED_X
         _write(1, CSI ~ "{screen_y};{screen_x}H" ~ CSI ~ "?25h")
     }
+
+    draw_ctx_menu()
     dirty = false
 }
 
 init_tabs := () {
-    tab_lines.push(new_rows())
+    tab_lines.push([""])
     tab_cx.push(0)
     tab_cy.push(0)
     tab_sx.push(0)
@@ -2230,9 +2457,6 @@ init_from_args := () {
     }
 }
 
-// waits up to ms for stdin to have data so idle ticks (autosave, resize, lone Esc) can run.
-// a pollfd is 8 bytes: fd(4) events(2) revents(2). poll is syscall 7 on x86-64,
-// anything odd falls back to the old blocking behaviour
 poll_mem := _mmap(16)
 
 input_ready := (ms) {
@@ -2279,24 +2503,17 @@ run_editor := () {
         if running and dirty { render() }
     }
 }
-// does quite litteraly what you think it does.
-load_config()
 
-// editor init's
+load_config()
 init_tabs()
 init_from_args()
-
-//runs a quick startup check to see if you have missing dep's my dep resolution is kinda ass right now but it works.
 startup_check()
 
-// Native termios raw mode FINALLY NO LAG :DDDDDD!!
 sys.tty_raw()
-sys.sigwinch_init() // Setup native signal handling
+sys.sigwinch_init() 
 
-// alt screen, mouse, bracketed paste
 print(CSI ~ "?1049h" ~ CSI ~ "?1000h" ~ CSI ~ "?1006h" ~ CSI ~ "?2004h")
 
-// Initial size fetch
 sz := sys.term_size()
 TERM_W = sz[0]
 TERM_H = sz[1]
@@ -2311,7 +2528,6 @@ try {
     crash_msg = string(err)
 }
 
-// Restore everything cleanly
 print(CSI ~ "?2004l" ~ CSI ~ "?1006l" ~ CSI ~ "?1000l" ~ CSI ~ "?1049l" ~ CSI ~ "?25h")
 sys.sigwinch_close()
 sys.tty_restore()
@@ -2319,5 +2535,3 @@ sys.tty_restore()
 if _len(crash_msg) > 0 {
     println("vivlet crashed: " ~ crash_msg)
 }
-
-// wow thanks for reading through my actually spaghetti code :3 -Xansidev
