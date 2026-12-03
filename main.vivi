@@ -4,7 +4,7 @@
 // 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
 // and a vim mode for you F r e a k s
 // 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
-// 1.2.1: search (Ctrl+F), git branch switcher. tiny update, go eat lunch.
+// 1.2.1: search (Ctrl+F), git branch switcher. tiny update
 // May attempt
 
 #import "core/io"
@@ -1395,6 +1395,121 @@ do_menu := () {
     }
     clear_screen()
     dirty = true
+}
+
+do_help := () {
+    binds := [
+        ["Ctrl+S",       "Save current file"],
+        ["Ctrl+T",       "New / open menu"],
+        ["Ctrl+O",       "Open file picker"],
+        ["Ctrl+B",       "Toggle file tree"],
+        ["Ctrl+F",       "Search in current file"],
+        ["Ctrl+G",       "Git menu (commit, push, branch)"],
+        ["Ctrl+K",       "Settings"],
+        ["Ctrl+W",       "Close current tab"],
+        ["Ctrl+N",       "Next tab"],
+        ["Ctrl+P",       "Previous tab"],
+        ["Ctrl+C",       "Copy current line"],
+        ["Ctrl+V",       "Paste from clipboard"],
+        ["Ctrl+Q",       "Quit"],
+        ["",             ""],
+        ["--- Editor ---", ""],
+        ["Arrows",       "Move cursor"],
+        ["Home / End",   "Start / end of line"],
+        ["PgUp / PgDn",  "Page up / down"],
+        ["Ctrl+Left",    "Skip word left"],
+        ["Ctrl+Right",   "Skip word right"],
+        ["Backspace",    "Delete char (auto-pairs aware)"],
+        ["Delete",       "Delete forward"],
+        ["Enter",        "New line (preserves indent)"],
+        ["",             ""],
+        ["--- Tree (when focused) ---", ""],
+        ["Enter",        "Open / toggle folder"],
+        ["Ctrl+N",       "New file"],
+        ["Ctrl+F",       "New folder"],
+        ["Ctrl+R",       "Rename"],
+        ["Ctrl+D",       "Delete"],
+        ["m",            "Context menu"],
+        ["Esc",          "Unfocus tree"],
+        ["",             ""],
+        ["--- Vim normal ---", ""],
+        ["i a A I o O",  "Insert modes"],
+        ["h j k l",      "Move"],
+        ["w b",          "Word forward / back"],
+        ["0 $",          "Line start / end"],
+        ["G",            "End of file"],
+        ["x",            "Delete char"],
+        ["dd",           "Delete line"],
+        ["yy",           "Yank line"],
+        ["p",            "Paste register"],
+        ["v",            "Visual mode"],
+        [":",            "Command line (:w :q :wq :e /search)"],
+        ["Esc",          "Back to normal"]
+    ]
+
+    w := 60
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 6
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 3)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    scroll := 0
+    total := binds.len
+
+    while true {
+        if scroll < 0 scroll = 0
+        if scroll > total - vis scroll = total - vis
+        if scroll < 0 scroll = 0
+
+        rows := []
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < total {
+                key := binds[idx][0]
+                desc := binds[idx][1]
+                if _len(key) == 0 and _len(desc) == 0 {
+                    rows.push("")
+                } else if has_prefix(key, "---") {
+                    rows.push(bold(key))
+                } else {
+                    pad := key ~ repeat_str(" ", 14 - _len(key))
+                    rows.push(pad ~ desc)
+                }
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Up/Down scroll   Esc close")
+        draw_box(top, left, w, "Keybinds", rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 {
+                clear_screen()
+                dirty = true
+                return
+            }
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 { scroll-- }
+                    else if seq_final == 66 { scroll++ }
+                    else if seq_final == 126 and seq_params == "5" { scroll -= vis }
+                    else if seq_final == 126 and seq_params == "6" { scroll += vis }
+                    else if seq_final == 72 { scroll = 0 }
+                    else if seq_final == 70 { scroll = total - vis }
+                }
+            }
+        } else if code == 113 or code == 81 {
+            clear_screen()
+            dirty = true
+            return
+        }
+    }
 }
 
 do_settings := () {
