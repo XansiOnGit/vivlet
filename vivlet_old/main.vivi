@@ -9,10 +9,8 @@
 
 #import "core/io"
 #import "core/strings"
-#import "core/time"
 #import "core/sys" as sys
 #import "vvtoml/vvtoml"
-#import "core/memory"
 
 // this is just for people like flawda honestly.
 // Vim state
@@ -303,15 +301,37 @@ layout := () {
     if VIEW_H < 3 VIEW_H = 3
 }
 
+_visible_len := (s) {
+    n := 0
+    i := 0
+    while i < _len(s) {
+        if s.char_at(i) == ESC and i + 1 < _len(s) and s.char_at(i + 1) == "[" {
+            i += 2
+            while i < _len(s) and s.char_at(i) != "m" { i++ }
+            i++
+            continue
+        }
+        n++
+        i++
+    }
+    return n
+}
+
 draw_box := (top, left, w, title, rows_in) {
     cursor_hide()
     cursor_to(top, left)
-    print("╭─ " ~ title ~ " " ~ repeat_str("─", w - _len(title) - 3) ~ "╮")
+    // _visible_len(title) instead of _len(title), and -4 instead of -3
+    print("╭─ " ~ title ~ " " ~ repeat_str("─", w - _visible_len(title) - 4) ~ "╮")
     for q := 0; q < rows_in.len; q++ {
         txt := rows_in[q]
-        if _len(txt) > w - 2 txt = substring(txt, 0, w - 2)
+        // only truncate when there is no ANSI in the row.
+        // Slicing a styled string at a raw offset cuts escape sequences.
+        if _visible_len(txt) > w - 2 and _len(txt) == _visible_len(txt) {
+            txt = substring(txt, 0, w - 2)
+        }
         cursor_to(top + 1 + q, left)
-        print("│ " ~ txt ~ repeat_str(" ", w - 1 - _len(txt)) ~ "│")
+        // FIX 3: _visible_len(txt) instead of _len(txt) for the padding
+        print("│ " ~ txt ~ repeat_str(" ", w - 1 - _visible_len(txt)) ~ "│")
     }
     cursor_to(top + 1 + rows_in.len, left)
     print("╰" ~ repeat_str("─", w) ~ "╯")
@@ -2616,7 +2636,8 @@ tree_row := (r) {
             } else {
                 if has_prefix(name, "README") {
                     color_name = gray(name)
-                }
+                } else if has_prefix(name, "shell.nix") || has_prefix(name, "flake.nix")
+                    color_name = rgb(55, 135, 255, name)
             }
             
             indent := repeat_str("  ", tree_depth[k])

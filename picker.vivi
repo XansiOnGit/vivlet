@@ -1,0 +1,327 @@
+#import "core/io"
+#import "core/strings"
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "config.vivi"
+#import "tabs.vivi"
+#import "tree.vivi"
+#import "editing.vivi"
+
+prompt_text := (label, initial) {
+    typed := initial
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 36 w = 36
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - 1
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+
+    while true {
+        content := label ~ typed
+        if _len(content) > w - 2 {
+            content = substring(content, _len(content) - (w - 2), _len(content))
+        }
+        draw_box(top, left, w, "Input", [content, "Enter: OK  |  Esc: cancel"])
+        cursor_to(top + 1, left + 2 + _len(content))
+        cursor_show()
+
+        raw := _read(0, 256)
+        if raw == null or _len(raw) == 0 continue
+
+        n := _len(raw)
+        i := 0
+        while i < n {
+            code := i32(rune(raw.char_at(i)))
+            if code == 27 {
+                if n == 1 return null
+                if i + 1 < n and raw.char_at(i + 1) == "[" {
+                    used := parse_csi(raw, i)
+                    if used == 0 { i = n } else { i += used - 1 }
+                }
+            } else if code == 13 or code == 10 {
+                return typed
+            } else if code == 127 or code == 8 {
+                if _len(typed) > 0 { typed = substring(typed, 0, _len(typed) - 1) }
+            } else if code >= 32 and code <= 126 {
+                typed ~= string(rune(code))
+            }
+            i++
+        }
+    }
+}
+
+set_root := (path) {
+    ap := sys.abs_dir(path)
+    if _len(ap) == 0 {
+        status_msg = "Not a folder: " ~ path
+        return
+    }
+    tree_root = ap
+    tree_expanded = []
+    tree_sel = 0
+    tree_scroll = 0
+    tree_open = true
+    tree_focus = true
+    layout()
+    tree_rebuild()
+    status_msg = "Folder: " ~ ap
+    cfg_note_dir(ap)
+}
+
+default_dir := () {
+    if _len(tree_root) > 0 return tree_root ~ "/"
+    return ""
+}
+
+pk_build := (dir, mode, recent_view) {
+    pk_label = []
+    pk_kind = []
+    pk_path = []
+
+    if recent_view {
+        shown := 0
+        for q := 0; q < cfg_dirs.len; q++ {
+            if sys.is_dir(cfg_dirs[q]) {
+                tag := "[dir]  "
+                if shown == 0 { tag = "[last] " }
+                pk_label.push(tag ~ cfg_dirs[q])
+                pk_kind.push(4)
+                pk_path.push(cfg_dirs[q])
+                shown++
+            }
+        }
+        if mode == "file" {
+            for q := 0; q < cfg_files.len; q++ {
+                if file_exists(cfg_files[q]) {
+                    pk_label.push("[file] " ~ cfg_files[q])
+                    pk_kind.push(5)
+                    pk_path.push(cfg_files[q])
+                }
+            }
+        }
+        return
+    }
+
+    if mode == "dir" {
+        pk_label.push("[ use this folder ]")
+        pk_kind.push(0)
+        pk_path.push(dir)
+    }
+    if _len(dir) > 1 {
+        pk_label.push("../")
+        pk_kind.push(1)
+        pk_path.push(parent_dir(dir))
+    }
+
+    entries := sys.list_dir(dir)
+    if entries == null { return }
+    dirs := []
+    files := []
+    for q := 0; q < entries.len; q++ {
+        en := string(entries[q])
+        if pk_hidden == false and has_prefix(en, ".") { continue }
+        if sys.is_dir(join_path(dir, en)) {
+            dirs.push(en)
+        } else if mode == "file" {
+            files.push(en)
+        }
+    }
+    dirs.sort()
+    files.sort()
+    for q := 0; q < dirs.len; q++ {
+        pk_label.push(dirs[q] ~ "/")
+        pk_kind.push(2)
+        pk_path.push(join_path(dir, dirs[q]))
+    }
+    for q := 0; q < files.len; q++ {
+        pk_label.push(files[q])
+        pk_kind.push(3)
+        pk_path.push(join_path(dir, files[q]))
+    }
+}
+
+file_picker := (mode, start) {
+    dir := start
+    if _len(dir) == 0 or sys.is_dir(dir) == false { dir = sys.abs_dir(".") }
+    recent_view := false
+    need_build := true
+    sel := 0
+    scroll := 0
+    pk_hidden = false
+
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 9
+    if vis > 16 vis = 16
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 5)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    title := "Open file"
+    if mode == "dir" title = "Open folder"
+
+    while true {
+        if need_build {
+            pk_build(dir, mode, recent_view)
+            need_build = false
+            sel = 0
+            scroll = 0
+        }
+        count := pk_label.len
+        if sel > count - 1 sel = count - 1
+        if sel < 0 sel = 0
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+
+        header := dir
+        if recent_view header = "Recent, last used first"
+        limit := w - 4
+        if _len(header) > limit header = "..." ~ substring(header, _len(header) - (limit - 3), _len(header))
+        rows := [header, ""]
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < count {
+                mark := "  "
+                if idx == sel mark = "> "
+                rows.push(mark ~ pk_label[idx])
+            } else if count == 0 and q == 0 {
+                rows.push("  (nothing here)")
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter open  Bksp up  Tab recent  / path  . hidden  Esc")
+        draw_box(top, left, w, title, rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        act := false
+        go_up := false
+
+        if code == 27 {
+            if _len(raw) == 1 { return null }
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    f := seq_final
+                    p := seq_params
+                    if f == 65 {
+                        sel--
+                    } else if f == 66 {
+                        sel++
+                    } else if f == 67 {
+                        act = true
+                    } else if f == 68 {
+                        go_up = true
+                    } else if f == 72 {
+                        sel = 0
+                    } else if f == 70 {
+                        sel = count - 1
+                    } else if f == 126 and p == "5" {
+                        sel -= vis
+                    } else if f == 126 and p == "6" {
+                        sel += vis
+                    } else if f == 77 and has_prefix(p, "<") {
+                        parts := split(substring(p, 1, _len(p)), ";")
+                        if parts.len >= 3 {
+                            b := i32(parts[0])
+                            row := i32(parts[2]) - top - 3
+                            if b == 64 {
+                                sel--
+                            } else if b == 65 {
+                                sel++
+                            } else if b == 0 and row >= 0 and row < vis and scroll + row < count {
+                                sel = scroll + row
+                                act = true
+                            }
+                        }
+                    }
+                }
+            }
+        } else if code == 13 or code == 10 {
+            act = true
+        } else if code == 127 or code == 8 {
+            go_up = true
+        } else if code == 9 {
+            recent_view = !recent_view
+            need_build = true
+        } else if code == 46 {
+            pk_hidden = !pk_hidden
+            need_build = true
+        } else if code == 126 {
+            home := sys.abs_dir(sys.expand_path("~/"))
+            if _len(home) > 0 {
+                dir = home
+                recent_view = false
+                need_build = true
+            }
+        } else if code == 47 {
+            typed := prompt_text("Go to: ", join_path(dir, ""))
+            if typed != null {
+                target := sys.expand_path(typed)
+                if _len(target) > 0 {
+                    if sys.is_dir(target) {
+                        ab := sys.abs_dir(target)
+                        if _len(ab) > 0 { dir = ab }
+                        recent_view = false
+                        need_build = true
+                    } else if mode == "file" and has_suffix(target, "/") == false {
+                        return target
+                    }
+                }
+            }
+        }
+
+        if go_up and recent_view == false and _len(dir) > 1 {
+            up := parent_dir(dir)
+            if _len(up) > 0 {
+                dir = up
+                need_build = true
+            }
+        }
+        if act and sel >= 0 and sel < count {
+            k := pk_kind[sel]
+            target := pk_path[sel]
+            if k == 0 or k == 3 or k == 5 { return target }
+            if k == 4 and mode == "dir" { return target }
+            if k == 1 or k == 2 or k == 4 {
+                dir = target
+                recent_view = false
+                need_build = true
+            }
+        }
+    }
+}
+
+picker_start := () {
+    if _len(tree_root) > 0 { return tree_root }
+    if cfg_dirs.len > 0 and sys.is_dir(cfg_dirs[0]) { return cfg_dirs[0] }
+    return sys.abs_dir(".")
+}
+
+do_open_folder := () {
+    p := file_picker("dir", picker_start())
+    if p != null { set_root(p) }
+    clear_screen()
+    dirty = true
+}
+
+do_open_file := () {
+    start := picker_start()
+    if _len(current_file) > 0 {
+        d := parent_dir(current_file)
+        if _len(d) > 0 and sys.is_dir(d) { start = d }
+    }
+    p := file_picker("file", start)
+    if p != null { open_path(p) }
+    clear_screen()
+    dirty = true
+}

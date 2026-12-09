@@ -1,0 +1,96 @@
+#import "core/io"
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "tree.vivi"
+#import "picker.vivi"
+
+new_file_in_tree := (dir) {
+    p := prompt_text("New file name: ", "")
+    if p != null and _len(p) > 0 {
+        fs_touch(join_path(dir, p))
+        tree_rebuild()
+    }
+}
+
+new_folder_in_tree := (dir) {
+    p := prompt_text("New folder name: ", "")
+    if p != null and _len(p) > 0 {
+        fs_mkdir(join_path(dir, p))
+        tree_rebuild()
+    }
+}
+
+rename_tree_item := (k) {
+    if k < 0 or k >= tree_name.len return
+    old := tree_name[k]
+    p := prompt_text("Rename to: ", old)
+    if p != null and _len(p) > 0 and p != old {
+        old_path := tree_path[k]
+        new_path := join_path(parent_dir(old_path), p)
+        fs_mv(old_path, new_path)
+        tree_rebuild()
+    }
+}
+
+delete_tree_item := (k) {
+    if k < 0 or k >= tree_name.len return
+    if confirm("Delete " ~ tree_name[k] ~ "?") == true {
+        fs_rm(tree_path[k])
+        tree_rebuild()
+    }
+}
+
+open_context_menu := (mx, my, k) {
+    ctx_menu_open = true
+    ctx_menu_x = mx
+    ctx_menu_y = my
+    ctx_menu_items = []
+    
+    if k < 0 or k >= tree_name.len {
+        ctx_menu_items = ["New File", "New Folder"]
+    } else if tree_isdir[k] == true {
+        ctx_menu_items = ["New File", "New Folder", "Rename", "Delete"]
+    } else {
+        ctx_menu_items = ["Rename", "Delete"]
+    }
+}
+
+tree_click := (row, is_right) {
+    if row == 0 {
+        if is_right {
+            open_context_menu(0, 0, -1)
+        } else {
+            do_open_folder()
+        }
+        return
+    }
+    k := tree_scroll + row - 1
+    if k >= 0 and k < tree_name.len {
+        tree_sel = k
+        tree_focus = true
+        
+        if is_right {
+            open_context_menu(0, 0, k)
+        } else {
+            tree_activate(k)
+        }
+    }
+}
+
+toggle_tree := () {
+    if tree_open == false {
+        tree_open = true
+        tree_focus = true
+        if _len(tree_root) == 0 { tree_root = sys.abs_dir(".") }
+        tree_rebuild()
+    } else if tree_focus == false {
+        tree_focus = true
+    } else {
+        tree_open = false
+        tree_focus = false
+    }
+    layout()
+    clear_screen()
+    dirty = true
+}

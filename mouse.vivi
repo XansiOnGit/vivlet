@@ -1,0 +1,124 @@
+#import "core/strings"
+#import "state.vivi"
+#import "util.vivi"
+#import "tabs.vivi"
+#import "tree.vivi"
+#import "editing.vivi"
+#import "treeops.vivi"
+#import "menus.vivi"
+
+tab_click := (mx) {
+    if mx <= 3 { do_menu(); return }
+    for q := 0; q < hit_tab.len; q++ {
+        if mx >= hit_x0[q] and mx <= hit_x1[q] {
+            if mx >= hit_x1[q] - 2 { close_tab(hit_tab[q]) } else { switch_tab(hit_tab[q]) }
+            return
+        }
+    }
+}
+
+handle_mouse := (b, mx, my, press) {
+    if ctx_menu_open and press {
+        if mx >= ctx_menu_x and mx <= ctx_menu_x + 24 and my >= ctx_menu_y and my <= ctx_menu_y + ctx_menu_items.len + 1 {
+            idx := my - ctx_menu_y - 1
+            if idx >= 0 and idx < ctx_menu_items.len {
+                ctx_menu_sel = idx
+                if ctx_menu_items[idx] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
+                else if ctx_menu_items[idx] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
+                else if ctx_menu_items[idx] == "Rename" { rename_tree_item(tree_sel) }
+                else if ctx_menu_items[idx] == "Delete" { delete_tree_item(tree_sel) }
+            }
+        }
+        ctx_menu_open = false
+        dirty = true
+        return
+    }
+
+    if b >= 64 and b < 128 {
+        if tree_open and mx <= TW {
+            if b % 2 == 0 { tree_scroll -= 3 } else { tree_scroll += 3 }
+            mx_scroll := tree_name.len - (VIEW_H - 1)
+            if tree_scroll > mx_scroll tree_scroll = mx_scroll
+            if tree_scroll < 0 tree_scroll = 0
+        } else {
+            if b % 2 == 0 { cy -= 3 } else { cy += 3 }
+            if cy < 0 cy = 0
+            if cy > lines.len - 1 cy = lines.len - 1
+            clamp_cx()
+        }
+        return
+    }
+    
+    if press == false return
+    if b >= 32 or b % 4 != 0 return
+
+    if my == 1 {
+        tab_click(mx)
+    } else if my >= 2 and my <= VIEW_H + 1 {
+        if tree_open and mx <= TW {
+            tree_click(my - 2, b == 2) 
+        } else if tree_open == false or mx > TW + 1 {
+            tree_focus = false
+            ny := (my - 2) + scroll_y
+            if ny > lines.len - 1 ny = lines.len - 1
+            if ny < 0 ny = 0
+            cy = ny
+            nx := (mx - ED_X) + scroll_x
+            if nx < 0 nx = 0
+            if nx > lines[cy].len nx = lines[cy].len
+            cx = nx
+        }
+    }
+}
+
+handle_esc_key := () {
+    if vim_mode and vim_insert {
+        vim_insert = false
+        status_msg = "NORMAL"
+        if cx > 0 and _len(lines[cy]) > 0 { cx-- }
+    } else if vim_mode and !vim_insert {
+        vim_pending_count = ""
+        vim_operator = ""
+        vim_visual = false
+        status_msg = "NORMAL"
+    } else if tree_focus {
+        tree_focus = false
+    }
+    dirty = true
+}
+
+handle_csi := () {
+    f := seq_final
+    p := seq_params
+
+    if in_paste {
+        if f == 126 and p == "201" { in_paste = false }
+        return
+    }
+    if f == 126 and p == "200" {
+        in_paste = true
+        paste_cr = false
+        tree_focus = false
+        return
+    }
+    if has_prefix(p, "<") {
+        parts := split(substring(p, 1, _len(p)), ";")
+        if parts.len >= 3 {
+            handle_mouse(i32(parts[0]), i32(parts[1]), i32(parts[2]), f == 77)
+        }
+        return
+    }
+
+    if p == "1;5" {
+        if f == 68 {
+            if tree_focus { tree_nav(68) } else { skip_word_left() }
+            return
+        }
+        if f == 67 {
+            if tree_focus { tree_nav(67) } else { skip_word_right() }
+            return
+        }
+    }
+
+    if f == 126 { nav_tilde(p) } else { nav_final(f) }
+}

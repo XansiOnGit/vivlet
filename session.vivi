@@ -1,0 +1,73 @@
+#import "core/io"
+#import "core/strings"
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "config.vivi"
+#import "tabs.vivi"
+#import "tree.vivi"
+#import "picker.vivi"
+
+do_save := () {
+    if _len(current_file) > 0 {
+        save_to_disk(current_file)
+    } else {
+        p := prompt_text("Save file to what location: ", default_dir())
+        if p == null {
+            status_msg = "Save cancelled"
+        } else {
+            target := sys.expand_path(p)
+            if _len(target) == 0 or has_suffix(target, "/") {
+                status_msg = "Save cancelled (no file name)"
+            } else {
+                save_to_disk(target)
+            }
+        }
+        clear_screen()
+    }
+    dirty = true
+}
+
+do_quit := () {
+    save_tab()
+    save_config()
+    count := 0
+    for q := 0; q < tab_mod.len; q++ {
+        if tab_mod[q] == true { count++ }
+    }
+    if count > 0 {
+        if confirm("Unsaved changes in " ~ string(count) ~ " tab(s). Quit anyway?") == true { running = false }
+        clear_screen()
+        dirty = true
+    } else {
+        running = false
+    }
+}
+
+save_all := () {
+    save_tab()
+    written := 0
+    for t := 0; t < tab_paths.len; t++ {
+        if tab_mod[t] == true and _len(tab_paths[t]) > 0 {
+            write_rows(tab_paths[t], tab_lines[t])
+            tab_mod[t] = false
+            written++
+        }
+    }
+    modified = tab_mod[cur_tab]
+    if written > 0 and tree_open { tree_rebuild() }
+    return written
+}
+
+autosave_tick := () {
+    if autosave_on == false { return }
+    pending := modified and _len(current_file) > 0
+    for t := 0; t < tab_paths.len; t++ {
+        if t != cur_tab and tab_mod[t] == true and _len(tab_paths[t]) > 0 { pending = true }
+    }
+    if pending == false { return }
+    if _timestamp() - last_edit < autosave_secs { return }
+    n := save_all()
+    status_msg = "Autosaved " ~ string(n) ~ " file(s)"
+    dirty = true
+}

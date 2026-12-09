@@ -1,0 +1,198 @@
+#import "core/io"
+#import "core/strings"
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "tree.vivi"
+
+parse_csi := (s, i) {
+    n := _len(s)
+    j := i + 2
+    while j < n {
+        c := i32(rune(s.char_at(j)))
+        if c >= 64 and c <= 126 {
+            seq_final = c
+            seq_params = substring(s, i + 2, j)
+            return j - i + 1
+        }
+        j++
+    }
+    return 0
+}
+
+clamp_cx := () {
+    if cx > lines[cy].len cx = lines[cy].len
+}
+
+do_backspace := () {
+    if cx > 0 {
+        prev_code := i32(rune(lines[cy].char_at(cx - 1)))
+        close_code := matching_close(prev_code)
+        if close_code != 0 and cx < lines[cy].len() and i32(rune(lines[cy].char_at(cx))) == close_code {
+            left := substring(lines[cy], 0, cx - 1)
+            right := substring(lines[cy], cx + 1, lines[cy].len())
+            lines[cy] = left ~ right
+        } else {
+            left := substring(lines[cy], 0, cx - 1)
+            right := substring(lines[cy], cx, lines[cy].len())
+            lines[cy] = left ~ right
+        }
+        cx--
+        edit_mark()
+    } else if cy > 0 {
+        prev_len := lines[cy - 1].len()
+        lines[cy - 1] = lines[cy - 1] ~ lines[cy]
+        lines.take(cy)
+        cy--
+        cx = prev_len
+        edit_mark()
+    }
+}
+
+insert_char := (code) {
+    left := substring(lines[cy], 0, cx)
+    right := substring(lines[cy], cx, lines[cy].len())
+    lines[cy] = left ~ string(rune(code)) ~ right
+    cx++
+    edit_mark()
+}
+
+insert_newline := (indent) {
+    ind := 0
+    if indent == true {
+        while ind < lines[cy].len() and ind < cx and lines[cy].char_at(ind) == " " { ind++ }
+    }
+    left := substring(lines[cy], 0, cx)
+    right := substring(lines[cy], cx, lines[cy].len())
+    new_line := repeat_str(" ", ind) ~ right
+    lines[cy] = left
+    cy++
+    lines.add(cy, new_line)
+    cx = ind
+    edit_mark()
+}
+
+do_delete := () {
+    if cx < lines[cy].len() {
+        left := substring(lines[cy], 0, cx)
+        right := substring(lines[cy], cx + 1, lines[cy].len())
+        lines[cy] = left ~ right
+        edit_mark()
+    } else if cy < lines.len - 1 {
+        lines[cy] = lines[cy] ~ lines[cy + 1]
+        lines.take(cy + 1)
+        edit_mark()
+    }
+}
+
+paste_char := (code) {
+    if tree_focus return
+    if code == 13 {
+        insert_newline(false)
+        paste_cr = true
+        return
+    }
+    if code == 10 {
+        if paste_cr == false { insert_newline(false) }
+        paste_cr = false
+        return
+    }
+    paste_cr = false
+    if code == 9 {
+        for q := 0; q < 4; q++ { insert_char(32) }
+    } else if code >= 32 and code <= 126 {
+        insert_char(code)
+    } else if code >= 128 {
+        insert_char(63)
+    }
+}
+
+copy_clipboard := () {
+    if _len(lines[cy]) == 0 return
+    sys.feed("wl-copy", lines[cy])
+    status_msg = "Copied line to clipboard"
+    dirty = true
+}
+
+paste_clipboard := () {
+    sys.redirect("wl-paste", "/tmp/vivlet_paste.tmp")
+    
+    if file_exists("/tmp/vivlet_paste.tmp") {
+        pasted_lines := file_lines("/tmp/vivlet_paste.tmp")
+        
+        if pasted_lines != null and pasted_lines.len() > 0 {
+            for i := 0; i < pasted_lines.len(); i++ {
+                line_text := pasted_lines[i]
+                for c := 0; c < _len(line_text); c++ {
+                    insert_char(i32(rune(line_text.char_at(c))))
+                }
+                if i < pasted_lines.len() - 1 {
+                    insert_newline(false)
+                }
+            }
+            status_msg = "Pasted from clipboard"
+            dirty = true
+        }
+        _run("rm /tmp/vivlet_paste.tmp")
+    }
+}
+
+skip_word_left := () {
+    if cx == 0 {
+        if cy > 0 { cy--; cx = lines[cy].len }
+        return
+    }
+    while cx > 0 and lines[cy].char_at(cx - 1) == " " { cx-- }
+    while cx > 0 and lines[cy].char_at(cx - 1) != " " { cx-- }
+}
+
+skip_word_right := () {
+    if cx == lines[cy].len {
+        if cy < lines.len - 1 { cy++; cx = 0 }
+        return
+    }
+    while cx < lines[cy].len and lines[cy].char_at(cx) != " " { cx++ }
+    while cx < lines[cy].len and lines[cy].char_at(cx) == " " { cx++ }
+}
+
+page_move := (d) {
+    cy += d * VIEW_H
+    if cy < 0 cy = 0
+    if cy > lines.len - 1 cy = lines.len - 1
+    clamp_cx()
+}
+
+nav_editor := (f) {
+    if f == 65 {
+        if cy > 0 { cy--; clamp_cx() }
+    } else if f == 66 {
+        if cy < lines.len - 1 { cy++; clamp_cx() }
+    } else if f == 68 {
+        if cx > 0 { cx-- } else if cy > 0 { cy--; cx = lines[cy].len }
+    } else if f == 67 {
+        if cx < lines[cy].len { cx++ } else if cy < lines.len - 1 { cy++; cx = 0 }
+    } else if f == 72 {
+        cx = 0
+    } else if f == 70 {
+        cx = lines[cy].len
+    }
+}
+
+nav_final := (f) {
+    if tree_focus { tree_nav(f) } else { nav_editor(f) }
+}
+
+nav_tilde := (p) {
+    if tree_focus return
+    if p == "1" or p == "7" {
+        cx = 0
+    } else if p == "4" or p == "8" {
+        cx = lines[cy].len
+    } else if p == "3" {
+        do_delete()
+    } else if p == "5" {
+        page_move(0 - 1)
+    } else if p == "6" {
+        page_move(1)
+    }
+}

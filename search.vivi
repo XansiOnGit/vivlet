@@ -1,0 +1,128 @@
+#import "core/io"
+#import "core/strings"
+#import "state.vivi"
+#import "util.vivi"
+#import "tabs.vivi"
+#import "editing.vivi"
+#import "picker.vivi"
+
+// search
+
+// find all occurrences of `needle` in current buffer.
+// each result is [row, col, preview_text]
+find_all := (needle) {
+    out := []
+    n := _len(needle)
+    if n == 0 { return out }
+    for r := 0; r < lines.len; r++ {
+        ln := lines[r]
+        L := _len(ln)
+        if L < n { continue }
+        c := 0
+        while c <= L - n {
+            hit := true
+            for k := 0; k < n; k++ {
+                if ln.char_at(c + k) != needle.char_at(k) { hit = false; break }
+            }
+            if hit {
+                preview := trim(ln)
+                if _len(preview) > 60 { preview = substring(preview, 0, 60) ~ "…" }
+                out.push([r, c, preview])
+                c += n
+            } else {
+                c++
+            }
+        }
+    }
+    return out
+}
+
+search_picker := (query, results) {
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 8
+    if vis > 14 vis = 14
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 4)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    sel := 0
+    scroll := 0
+    total := results.len
+
+    while true {
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+        rows := []
+        rows.push(string(total) ~ " match(es) for \"" ~ query ~ "\"")
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < total {
+                mark := "  "
+                if idx == sel mark = "> "
+                r := results[idx][0]
+                c := results[idx][1]
+                preview := results[idx][2]
+                tag := "  " ~ string(r + 1) ~ ":" ~ string(c + 1) ~ "  "
+                rows.push(mark ~ tag ~ preview)
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter jump   Up/Down move   Esc cancel")
+        draw_box(top, left, w, "Search results", rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 return null
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 { sel-- }
+                    else if seq_final == 66 { sel++ }
+                    if sel < 0 sel = total - 1
+                    if sel >= total sel = 0
+                }
+            }
+        } else if code == 13 or code == 10 {
+            if total > 0 and sel >= 0 and sel < total { return results[sel] }
+        }
+    }
+}
+
+do_search := () {
+    save_tab()
+    q := prompt_text("Search: ", "")
+    if q == null or _len(q) == 0 {
+        status_msg = "Search cancelled"
+        clear_screen()
+        dirty = true
+        return
+    }
+    res := find_all(q)
+    if res.len == 0 {
+        status_msg = "No matches for \"" ~ q ~ "\""
+        clear_screen()
+        dirty = true
+        return
+    }
+    pick := search_picker(q, res)
+    if pick != null {
+        r := pick[0]
+        c := pick[1]
+        if r >= 0 and r < lines.len {
+            cy = r
+            if c > lines[cy].len c = lines[cy].len
+            cx = c
+            status_msg = "Jumped to match in line " ~ string(r + 1)
+        }
+    }
+    clear_screen()
+    dirty = true
+}

@@ -1,0 +1,312 @@
+#import "core/io"
+#import "core/strings"
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "editing.vivi"
+#import "picker.vivi"
+#import "session.vivi"
+
+// git
+
+git_dir := () {
+    if _len(current_file) > 0 {
+        d := parent_dir(current_file)
+        if _len(d) > 0 and sys.is_dir(d) { return d }
+    }
+    if _len(tree_root) > 0 { return tree_root }
+    return sys.abs_dir(".")
+}
+
+git_run := (dir, args) {
+    cmd := "GIT_TERMINAL_PROMPT=0 git -C " ~ shell_quote(dir) ~ " " ~ args ~ " 2>&1"
+    return sys.capture(cmd)
+}
+
+git_box := (title, rows) {
+    w := TERM_W - 8
+    if w > 90 w = 90
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H - (rows.len + 2)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    draw_box(top, left, w, title, rows)
+}
+
+show_output := (title, text) {
+    parts := split(string(text), "\n")
+    rows := []
+    first := parts.len - 12
+    if first < 0 first = 0
+    for q := first; q < parts.len; q++ {
+        if _len(parts[q]) > 0 {
+            line := parts[q]
+            if has_prefix(line, "+") and !has_prefix(line, "+++") {
+                rows.push(green(line))
+            } else if has_prefix(line, "-") and !has_prefix(line, "---") {
+                rows.push(red(line))
+            } else {
+                rows.push(line)
+            }
+        }
+    }
+    if rows.len == 0 { rows.push("(no output)") }
+    rows.push("")
+    rows.push("press any key")
+    clear_screen()
+    while true {
+        git_box(title, rows)
+        raw := _read(0, 64)
+        if raw != null and _len(raw) > 0 { break }
+    }
+    clear_screen()
+    dirty = true
+}
+
+git_check := (dir) {
+    res := git_run(dir, "rev-parse --is-inside-work-tree")
+    if res[0] == 127 {
+        show_output("Git", "git is not installed")
+        return false
+    }
+    if res[0] != 0 {
+        show_output("Git", "Not a git repository: " ~ dir)
+        return false
+    }
+    return true
+}
+
+git_do_push := (dir) {
+    git_box("Git", ["Pushing..."])
+    res := git_run(dir, "push")
+    out := string(res[1])
+    if res[0] != 0 and contains(out, "no upstream branch") {
+        res = git_run(dir, "push -u origin HEAD")
+        out = string(res[1])
+    }
+    if res[0] != 0 {
+        if contains(out, "Authentication") or contains(out, "could not read") or contains(out, "Permission denied") {
+            out = out ~ "\nTip: log in with 'gh auth login' and try again."
+        }
+        status_msg = "Push failed"
+        show_output("Push failed", out)
+        return
+    }
+    status_msg = "Pushed to remote"
+    show_output("Pushed", out)
+}
+
+git_commit_push := (dir) {
+    if git_check(dir) == false { return }
+    save_all()
+    msg := prompt_text("Commit message: ", "")
+    if msg == null or _len(msg) == 0 {
+        status_msg = "Git cancelled"
+        return
+    }
+    git_box("Git", ["Committing..."])
+    add := git_run(dir, "add -A")
+    if add[0] != 0 {
+        show_output("git add failed", add[1])
+        return
+    }
+    com := git_run(dir, "commit -m " ~ shell_quote(msg))
+    if com[0] != 0 and contains(string(com[1]), "nothing to commit") == false {
+        show_output("git commit failed", com[1])
+        return
+    }
+    git_do_push(dir)
+}
+
+git_context := (dir) {
+    repo := ""
+    hash := ""
+    
+    remote := git_run(dir, "remote get-url origin")
+    if remote[0] == 0 {
+        raw_url := trim(string(remote[1]))
+        if has_prefix(raw_url, "git@") {
+            raw_url = replace(raw_url, ":", "/")
+            raw_url = replace(raw_url, "git@", "https://")
+        }
+        if has_suffix(raw_url, ".git") {
+            raw_url = substring(raw_url, 0, _len(raw_url) - 4)
+        }
+        repo = raw_url
+    }
+    
+    h := git_run(dir, "rev-parse --short HEAD")
+    if h[0] == 0 {
+        hash = trim(string(h[1]))
+    }
+    
+    return [repo, hash]
+}
+
+git_branch := (dir) {
+    res := git_run(dir, "rev-parse --abbrev-ref HEAD")
+    if res[0] != 0 { return "" }
+    return trim(string(res[1]))
+}
+
+git_branches := (dir) {
+    out := []
+    res := git_run(dir, "branch --format=%(refname:short)")
+    if res[0] != 0 { return out }
+    for line in split(string(res[1]), "\n") {
+        t := trim(line)
+        if _len(t) > 0 { out.push(t) }
+    }
+    return out
+}
+
+git_checkout := (dir, branch) {
+    git_box("Git", ["Switching to " ~ branch ~ "..."])
+    res := git_run(dir, "checkout " ~ shell_quote(branch))
+    if res[0] != 0 {
+        status_msg = "Checkout failed"
+        show_output("Checkout failed", res[1])
+        return
+    }
+    status_msg = "Switched to " ~ branch ~ " (reopen tabs to see changes)"
+    show_output("Checked out", "Now on branch: " ~ branch)
+}
+
+branch_picker := (dir, branches, current) {
+    w := TERM_W - 8
+    if w > 60 w = 60
+    if w < 40 w = 40
+    if w > TERM_W - 2 w = TERM_W - 2
+    vis := TERM_H - 8
+    if vis > 14 vis = 14
+    if vis < 3 vis = 3
+    top := (TERM_H - (vis + 4)) / 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    sel := 0
+    for q := 0; q < branches.len; q++ {
+        if branches[q] == current { sel = q }
+    }
+    scroll := 0
+
+    while true {
+        if sel < scroll scroll = sel
+        if sel >= scroll + vis scroll = sel - vis + 1
+        if scroll < 0 scroll = 0
+        rows := []
+        for q := 0; q < vis; q++ {
+            idx := scroll + q
+            if idx < branches.len {
+                mark := "  "
+                if idx == sel mark = "> "
+                tag := ""
+                if branches[idx] == current { tag = "  (current)" }
+                rows.push(mark ~ branches[idx] ~ tag)
+            } else {
+                rows.push("")
+            }
+        }
+        rows.push("Enter checkout   Up/Down move   Esc cancel")
+        draw_box(top, left, w, "Branches", rows)
+
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 return null
+            if raw.char_at(1) == "[" {
+                used := parse_csi(raw, 0)
+                if used > 0 {
+                    if seq_final == 65 { sel-- }
+                    else if seq_final == 66 { sel++ }
+                    if sel < 0 sel = branches.len - 1
+                    if sel >= branches.len sel = 0
+                }
+            }
+        } else if code == 13 or code == 10 {
+            if sel >= 0 and sel < branches.len { return branches[sel] }
+        }
+    }
+}
+
+git_menu := () {
+    dir := git_dir()
+    w := 55
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - 6
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    
+    ctx := git_context(dir)
+    repo := ctx[0]
+    hash := ctx[1]
+    branch := git_branch(dir)
+    
+    header := dir
+    if _len(repo) > 0 { 
+        header = repo 
+        if _len(hash) > 0 { header = header ~ " (" ~ hash ~ ")" }
+    } else {
+        header = header ~ " (No git repo)"
+    }
+    branch_line := ""
+    if _len(branch) > 0 { branch_line = "branch: " ~ branch }
+    
+    items := [header, branch_line, "", "[P] Commit all and push", "[U] Push only", "[L] Pull (fast-forward)", "[B] Switch branch", "[S] Status", "", "Esc: cancel"]
+    choice := 0
+    while choice == 0 {
+        draw_box(top, left, w,"git", items)
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 { continue }
+        code := i32(rune(raw.char_at(0)))
+        if code == 27 {
+            if _len(raw) == 1 {
+                clear_screen()
+                dirty = true
+                return
+            }
+            continue
+        }
+        if code == 112 or code == 80 { choice = 1 }
+        if code == 117 or code == 85 { choice = 2 }
+        if code == 108 or code == 76 { choice = 3 }
+        if code == 98 or code == 66 { choice = 5 }
+        if code == 115 or code == 83 { choice = 4 }
+    }
+
+    clear_screen()
+    if choice == 1 {
+        git_commit_push(dir)
+    } else if choice == 5 {
+        if git_check(dir) {
+            blist := git_branches(dir)
+            if blist.len == 0 {
+                status_msg = "No branches found"
+            } else {
+                picked := branch_picker(dir, blist, branch)
+                if picked != null and picked != branch {
+                    git_checkout(dir, picked)
+                }
+            }
+        }
+    } else if git_check(dir) {
+        if choice == 2 {
+            save_all()
+            git_do_push(dir)
+        } else if choice == 3 {
+            git_box("Git", ["Pulling..."])
+            res := git_run(dir, "pull --ff-only")
+            status_msg = if res[0] == 0 { "Pulled, reopen tabs to see changes" } else { "Pull failed" }
+            show_output("git pull", res[1])
+        } else {
+            res := git_run(dir, "status -sb")
+            show_output("git status", res[1])
+        }
+    }
+    clear_screen()
+    dirty = true
+}

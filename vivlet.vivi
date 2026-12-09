@@ -1,0 +1,135 @@
+// vivlet 1.2.1 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
+// created by Xansidev - github:XansiOnGit
+// i was just adding features until i didn't want to anymore
+// 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
+// and a vim mode for you F r e a k s
+// 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
+// 1.2.1: search (Ctrl+F), git branch switcher. tiny update
+// May attempt
+
+#import "core/io"
+#import "core/sys" as sys
+
+#import "state.vivi"
+#import "util.vivi"
+#import "config.vivi"
+#import "tabs.vivi"
+#import "picker.vivi"
+#import "session.vivi"
+#import "mouse.vivi"
+#import "render.vivi"
+#import "input.vivi"
+
+init_tabs := () {
+    tab_lines.push([""])
+    tab_cx.push(0)
+    tab_cy.push(0)
+    tab_sx.push(0)
+    tab_sy.push(0)
+    tab_paths.push("")
+    tab_mod.push(false)
+    cur_tab = 0
+}
+
+init_from_args := () {
+    tree_root = sys.abs_dir(".")
+
+    raw_cmd := file_read("/proc/self/cmdline")
+    if raw_cmd == null return
+
+    cli_args := []
+    cur := ""
+    for i := 0; i < _len(raw_cmd); i++ {
+        ch := raw_cmd.char_at(i)
+        if i32(rune(ch)) == 0 {
+            if _len(cur) > 0 cli_args.push(cur)
+            cur = ""
+        } else {
+            cur ~= ch
+        }
+    }
+
+    if cli_args.len >= 3 {
+        target := sys.expand_path(cli_args[2])
+        if sys.is_dir(target) { set_root(target) } else { open_path(target) }
+    }
+}
+
+poll_mem := _mmap(16)
+
+input_ready := (ms) {
+    if poll_mem == null { return true }
+    for i := 0; i < 8; i++ { _poke(poll_mem + i, 0) }
+    _poke(poll_mem + 4, 1)
+    got := _exec(7, poll_mem, 1, ms, 0, 0, 0)
+    return got != 0
+}
+
+run_editor := () {
+    while running {
+        data := ""
+        if input_ready(100) { data = _read(0, 4096) }
+        if data == null or _len(data) == 0 {
+            if _len(buf) == 1 {
+                buf = ""
+                handle_esc_key()
+                dirty = true
+            } else {
+                buf = ""
+            }
+
+            autosave_tick()
+
+            frame_count++
+            if frame_count >= 3 {
+                frame_count = 0
+                if sys.sigwinch_poll() {
+                    sz := sys.term_size()
+                    TERM_W = sz[0]
+                    TERM_H = sz[1]
+                    layout()
+                    clear_screen()
+                    dirty = true
+                }
+            }
+            if dirty render()
+            continue
+        }
+
+        buf ~= data
+        process_input()
+        if running and dirty { render() }
+    }
+}
+
+load_config()
+init_tabs()
+init_from_args()
+startup_check()
+
+sys.tty_raw()
+sys.sigwinch_init() 
+
+print(CSI ~ "?1049h" ~ CSI ~ "?1000h" ~ CSI ~ "?1006h" ~ CSI ~ "?2004h")
+
+sz := sys.term_size()
+TERM_W = sz[0]
+TERM_H = sz[1]
+layout()
+clear_screen()
+render()
+
+crash_msg := ""
+try {
+    run_editor()
+} catch (err) {
+    crash_msg = string(err)
+}
+
+print(CSI ~ "?2004l" ~ CSI ~ "?1006l" ~ CSI ~ "?1000l" ~ CSI ~ "?1049l" ~ CSI ~ "?25h")
+sys.sigwinch_close()
+sys.tty_restore()
+
+if _len(crash_msg) > 0 {
+    println("vivlet crashed: " ~ crash_msg)
+}

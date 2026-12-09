@@ -1,0 +1,229 @@
+#import "core/io"
+#import "core/strings"
+#import "state.vivi"
+#import "util.vivi"
+#import "tree.vivi"
+
+draw_ctx_menu := () {
+    if ctx_menu_open == false { return }
+    
+    #scope local {
+        menu_w := 24
+        menu_h := ctx_menu_items.len + 2
+        
+        cursor_to(ctx_menu_y, ctx_menu_x)
+        print("┌" ~ repeat_str("─", menu_w - 2) ~ "┐")
+        
+        for i := 0; i < ctx_menu_items.len; i++ {
+            cursor_to(ctx_menu_y + 1 + i, ctx_menu_x)
+            item_text := ctx_menu_items[i]
+            padded := item_text ~ repeat_str(" ", menu_w - 3 - _len(item_text))
+            
+            if i == ctx_menu_sel {
+                print("│ " ~ inverse(padded) ~ "│")
+            } else {
+                print("│ " ~ padded ~ "│")
+            }
+        }
+        
+        cursor_to(ctx_menu_y + menu_h - 1, ctx_menu_x)
+        print("└" ~ repeat_str("─", menu_w - 2) ~ "┘")
+    }
+}
+
+tree_row := (r) {
+    text := ""
+    style := 0
+    visible_len := 0
+    
+    if r == 0 {
+        name := base_name(tree_root) ~ "/"
+        text = " " ~ name
+        visible_len = _len(text)
+        style = 2
+    } else {
+        k := tree_scroll + r - 1
+        if k < tree_name.len {
+            marker := "  "
+            if tree_isdir[k] == true {
+                if is_expanded(tree_path[k]) { marker = "v " } else { marker = "> " }
+            }
+            
+            name := tree_name[k]
+            color_name := name
+            
+            if tree_isdir[k] == true {
+                if name == ".git" {
+                    color_name = rgb(255, 128, 0, name)
+                } else if name == ".vscode" {
+                    color_name = rgb(135, 206, 250, name)
+                } else {
+                    color_name = blue(name)
+                }
+            } else {
+                if has_prefix(name, "README") {
+                    color_name = gray(name)
+                } else if has_prefix(name, "flake") {
+                    color_name = blue(name)
+                } else if has_prefix(name, "shell") {
+                    color_name = blue(name)
+                }
+            }
+            
+            indent := repeat_str("  ", tree_depth[k])
+            text = " " ~ indent ~ marker ~ color_name
+            
+            visible_len = 1 + (tree_depth[k] * 2) + _len(marker) + _len(name)
+            
+            if k == tree_sel style = 1
+        }
+    }
+    
+    if visible_len > TW {
+        text = substring(text, 0, TW) 
+        visible_len = TW
+    }
+    
+    text ~= repeat_str(" ", TW - visible_len)
+    
+    if style == 2 return bold(text) ~ "│"
+    if style == 1 {
+        if tree_focus return inverse(text) ~ "│"
+        return bold(text) ~ "│"
+    }
+    return text ~ "│"
+}
+
+render := () {
+    if cy > lines.len() - 1 cy = lines.len() - 1
+    if cy < 0 cy = 0
+    if cy < scroll_y scroll_y = cy
+    if cy >= scroll_y + VIEW_H scroll_y = cy - VIEW_H + 1
+    if cx < scroll_x scroll_x = cx
+    if cx >= scroll_x + VIEW_W scroll_x = cx - VIEW_W + 1
+
+    show_sticky := false
+    sticky_text := ""
+    if sticky_on {
+        sh := find_scope(cy)
+        if sh >= 0 and sh < scroll_y {
+            if cy == scroll_y and scroll_y > 0 { scroll_y-- }
+            if sh < scroll_y {
+                show_sticky = true
+                sticky_text = " " ~ trim(lines[sh])
+                if _len(sticky_text) > VIEW_W sticky_text = substring(sticky_text, 0, VIEW_W)
+                sticky_text ~= repeat_str(" ", VIEW_W - _len(sticky_text))
+            }
+        }
+    }
+
+    _write(1, CSI ~ "?25l")
+    avail := TERM_W - 1
+    labels := []
+    for q := 0; q < tab_paths.len(); q++ {
+        nm := base_name(tab_paths[q])
+        isd := tab_mod[q]
+        if q == cur_tab {
+            nm = base_name(current_file)
+            isd = modified
+        }
+        if nm.len() == 0 nm = "untitled"
+        if isd == true { nm ~= "*" }
+        if nm.len() > 18 nm = substring(nm, 0, 18)
+        labels.push(" " ~ nm ~ " x ")
+    }
+    if tab_first > cur_tab tab_first = cur_tab
+    while tab_first < cur_tab {
+        total := 0
+        for q := tab_first; q <= cur_tab; q++ { total += labels[q].len() }
+        if total <= avail - 4 { break }
+        tab_first++
+    }
+    bar := bold(" + ") ~ " "
+    used := 4
+    hit_tab = []
+    hit_x0 = []
+    hit_x1 = []
+    for q := tab_first; q < labels.len(); q++ {
+        w := labels[q].len()
+        if used + w > avail { break }
+        if q == cur_tab { bar ~= inverse(labels[q]) } else { bar ~= dim(labels[q]) }
+        hit_tab.push(q)
+        hit_x0.push(used + 1)
+        hit_x1.push(used + w)
+        used += w
+    }
+    bar ~= repeat_str(" ", avail - used)
+    _write(1, CSI ~ "1;1H" ~ bar)
+
+    is_empty := lines.len() == 1 and lines[0].len() == 0 and current_file.len() == 0
+    title := "Vivlet 1.2.1"
+    subtitle := "Created by Xansidev - github:XansiOnGit"
+    hint := "Ctrl+T: new / open     Ctrl+B: file tree     Ctrl+F: search"
+    mid_row := VIEW_H / 2
+    mid_col := (VIEW_W - title.len()) / 2
+    sub_col := (VIEW_W - subtitle.len()) / 2
+    hint_col := (VIEW_W - hint.len()) / 2
+
+    for r := 0; r < VIEW_H; r++ {
+        row_frame := CSI ~ "{r + 2};1H"
+        if tree_open { row_frame ~= tree_row(r) }
+        
+        file_r := r + scroll_y
+        printed := 0
+
+        if show_sticky and r == 0 {
+            row_frame ~= inverse(sticky_text)
+            printed = VIEW_W
+        } else if is_empty and r == mid_row and mid_col >= 0 {
+            row_frame ~= repeat_str(" ", mid_col) ~ dim(title)
+            printed = mid_col + title.len()
+        } else if is_empty and r == mid_row + 1 and sub_col >= 0 {
+            row_frame ~= repeat_str(" ", sub_col) ~ dim(subtitle)
+            printed = sub_col + subtitle.len()
+        } else if is_empty and r == mid_row + 3 and hint_col >= 0 {
+            row_frame ~= repeat_str(" ", hint_col) ~ dim(hint)
+            printed = hint_col + hint.len()
+        } else if file_r < lines.len() {
+            row_str := lines[file_r]
+            if scroll_x < row_str.len() {
+                end := scroll_x + VIEW_W
+                if end > row_str.len() end = row_str.len()
+                row_frame ~= substring(row_str, scroll_x, end)
+                printed = end - scroll_x
+            }
+        }
+        row_frame ~= repeat_str(" ", VIEW_W - printed)
+        _write(1, row_frame)
+    }
+
+    hints := "^S Save  ^F Find  ^T Open  ^B Tree  ^G Git  ^K Settings  ^Q Quit  ^/ Keybinds"
+    mode_str := "INS "
+    
+    if vim_mode {
+        if vim_visual { mode_str = "-- VISUAL -- " }
+        else if vim_insert { mode_str = "-- INSERT -- " }
+        else { mode_str = "-- NORMAL -- " }
+        if _len(vim_pending_count) > 0 { mode_str = mode_str ~ vim_pending_count }
+        if _len(vim_operator) > 0 { mode_str = mode_str ~ vim_operator }
+    }
+    foot := " " ~ mode_str ~ hints
+    if status_msg.len() > 0 { foot = " " ~ mode_str ~ status_msg ~ "  |  " ~ hints }
+    if status_msg.len() > 0 { foot = " " ~ status_msg ~ "  |  " ~ hints }
+    pos := "Ln {cy + 1}, Col {cx + 1} "
+    room := TERM_W - 1 - pos.len()
+    if foot.len() > room foot = substring(foot, 0, room)
+    foot ~= repeat_str(" ", room - foot.len())
+    _write(1, CSI ~ "{TERM_H};1H" ~ dim(foot ~ pos))
+
+    if tree_focus {
+        _write(1, CSI ~ "?25l")
+    } else {
+        screen_y := (cy - scroll_y) + 2
+        screen_x := (cx - scroll_x) + ED_X
+        _write(1, CSI ~ "{screen_y};{screen_x}H" ~ CSI ~ "?25h")
+    }
+
+    draw_ctx_menu()
+    dirty = false
+}

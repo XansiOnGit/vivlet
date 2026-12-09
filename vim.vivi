@@ -1,0 +1,171 @@
+#import "core/strings"
+#import "state.vivi"
+#import "util.vivi"
+#import "tabs.vivi"
+#import "editing.vivi"
+#import "picker.vivi"
+#import "session.vivi"
+#import "git.vivi"
+#import "search.vivi"
+
+vim_command_line := () {
+    cmd := prompt_text(":", "")
+    if cmd == null return
+    if cmd == "w" or cmd == "w!" {
+        do_save()
+    } else if cmd == "q" or cmd == "q!" {
+        do_quit()
+    } else if cmd == "wq" or cmd == "x" {
+        do_save()
+        do_quit()
+    } else if has_prefix(cmd, "e ") {
+        open_path(substring(cmd, 2, _len(cmd)))
+    } else if cmd == "git" {
+        git_menu()
+    } else if has_prefix(cmd, "/") {
+        q := substring(cmd, 1, _len(cmd))
+        if _len(q) > 0 {
+            res := find_all(q)
+            if res.len > 0 { cy = res[0][0]; cx = res[0][1] }
+        }
+    }
+    dirty = true
+}
+
+handle_vim_normal := (code) {
+    c := string(rune(code))
+    
+    if code >= 49 and code <= 57 {
+        vim_pending_count ~= c
+        status_msg = vim_pending_count
+        return
+    }
+    if code == 48 and _len(vim_pending_count) > 0 {
+        vim_pending_count ~= "0"
+        return
+    }
+
+    count := 1
+    if _len(vim_pending_count) > 0 {
+        count = i32(vim_pending_count)
+        vim_pending_count = ""
+    }
+
+    if vim_visual {
+        if code == 27 {
+            vim_visual = false
+            status_msg = "NORMAL"
+        } else if code == 100 {
+            vim_visual = false
+            lines[cy] = ""
+            cx = 0
+            edit_mark()
+        } else if code == 121 {
+            vim_visual = false
+            vim_register = lines[cy]
+            status_msg = "Yanked line"
+        } 
+        else if code == 104 { nav_editor(68) } 
+        else if code == 108 { nav_editor(67) } 
+        else if code == 106 { nav_editor(66) } 
+        else if code == 107 { nav_editor(65) }
+        return
+    }
+
+    if vim_operator != "" {
+        op := vim_operator
+        vim_operator = ""
+        
+        if op == "d" {
+            if code == 100 {
+                for i := 0; i < count; i++ {
+                    lines.take(cy)
+                    if lines.len() == 0 { lines.push("") }
+                    if cy >= lines.len() { cy = lines.len() - 1 }
+                }
+                cx = 0
+                edit_mark()
+            } else if code == 119 {
+                for i := 0; i < count; i++ { skip_word_right() }
+                lines[cy] = substring(lines[cy], 0, cx)
+                edit_mark()
+            }
+        } else if op == "y" {
+            if code == 121 {
+                vim_register = lines[cy]
+                status_msg = "Yanked " ~ string(count) ~ " line(s)"
+            }
+        } else if op == "c" {
+            if code == 99 {
+                lines[cy] = ""
+                cx = 0
+                vim_insert = true
+                edit_mark()
+            }
+        }
+        return
+    }
+
+    if code == 105 {
+        vim_insert = true
+        status_msg = "-- INSERT --"
+    } else if code == 97 {
+        if cx < lines[cy].len { cx++ }
+        vim_insert = true
+        status_msg = "-- INSERT --"
+    } else if code == 65 {
+        cx = lines[cy].len
+        vim_insert = true
+        status_msg = "-- INSERT --"
+    } else if code == 73 {
+        cx = 0
+        vim_insert = true
+        status_msg = "-- INSERT --"
+    } else if code == 111 {
+        nav_editor(66) 
+        insert_newline(false)
+        vim_insert = true
+    } else if code == 79 {
+        insert_newline(false)
+        nav_editor(65) 
+        vim_insert = true
+    } 
+    else if code == 104 {
+        for i := 0; i < count; i++ { nav_editor(68) }
+    } else if code == 106 {
+        for i := 0; i < count; i++ { nav_editor(66) }
+    } else if code == 107 {
+        for i := 0; i < count; i++ { nav_editor(65) }
+    } else if code == 108 {
+        for i := 0; i < count; i++ { nav_editor(67) }
+    } else if code == 119 {
+        for i := 0; i < count; i++ { skip_word_right() }
+    } else if code == 98 {
+        for i := 0; i < count; i++ { skip_word_left() }
+    } else if code == 48 {
+        cx = 0 
+    } else if code == 36 {
+        cx = lines[cy].len 
+    } else if code == 71 {
+        cy = lines.len - 1
+        cx = 0
+    }
+    else if code == 120 {
+        for i := 0; i < count; i++ { do_delete() }
+    } else if code == 112 {
+        if _len(vim_register) > 0 {
+            insert_newline(false)
+            for i := 0; i < _len(vim_register); i++ {
+                insert_char(i32(rune(vim_register.char_at(i))))
+            }
+            status_msg = "Pasted"
+        }
+    }
+    else if code == 100 { vim_operator = "d" }
+    else if code == 121 { vim_operator = "y" }
+    else if code == 99 { vim_operator = "c" }
+    else if code == 118 { vim_visual = true; status_msg = "-- VISUAL --" }
+    else if code == 58 { vim_command_line() }
+    
+    dirty = true
+}

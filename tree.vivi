@@ -1,0 +1,125 @@
+#import "core/sys" as sys
+#import "state.vivi"
+#import "util.vivi"
+#import "tabs.vivi"
+
+// file tree
+
+is_expanded := (p) {
+    for x := 0; x < tree_expanded.len; x++ {
+        if tree_expanded[x] == p return true
+    }
+    return false
+}
+
+tree_add := (dir, depth) {
+    if tree_name.len > 3000 return
+    entries := sys.list_dir(dir) 
+    if entries == null return
+
+    dirs := []
+    files := []
+    for q := 0; q < entries.len; q++ {
+        en := entries[q]
+        full := join_path(dir, en)
+        if sys.is_dir(full) {
+            dirs.push(en)
+        } else {
+            files.push(en)
+        }
+    }
+    for q := 0; q < dirs.len; q++ {
+        full := join_path(dir, dirs[q])
+        tree_path.push(full)
+        tree_name.push(dirs[q])
+        tree_depth.push(depth)
+        tree_isdir.push(true)
+        if is_expanded(full) {
+            tree_add(full, depth + 1)
+        }
+    }
+    for q := 0; q < files.len; q++ {
+        tree_path.push(join_path(dir, files[q]))
+        tree_name.push(files[q])
+        tree_depth.push(depth)
+        tree_isdir.push(false)
+    }
+}
+
+tree_rebuild := () {
+    tree_path = []
+    tree_name = []
+    tree_depth = []
+    tree_isdir = []
+    if _len(tree_root) > 0 {
+        tree_add(tree_root, 0)
+    }
+    if tree_sel > tree_name.len - 1 tree_sel = tree_name.len - 1
+    if tree_sel < 0 tree_sel = 0
+}
+
+write_rows := (path, rows) {
+    fd := _open(path, "w")
+    if fd == -1 { 
+        status_msg = "Failed to open file for saving: " ~ path
+        return 
+    }
+    for r := 0; r < rows.len(); r++ {
+        _write(fd, rows[r])
+        if r < rows.len() - 1 {
+            _write(fd, "\n")
+        }
+    }
+    _close(fd)
+}
+
+save_to_disk := (path) {
+    write_rows(path, lines)
+    current_file = path
+    modified = false
+    status_msg = "Saved: " ~ path
+    if tree_open { tree_rebuild() }
+}
+
+tree_move := (d) {
+    tree_sel += d
+    if tree_sel < 0 tree_sel = 0
+    if tree_sel > tree_name.len - 1 tree_sel = tree_name.len - 1
+    vis := VIEW_H - 1
+    if tree_sel < tree_scroll tree_scroll = tree_sel
+    if tree_sel >= tree_scroll + vis tree_scroll = tree_sel - vis + 1
+}
+
+tree_activate := (k) {
+    if k < 0 or k >= tree_name.len return
+    if tree_isdir[k] == true {
+        p := tree_path[k]
+        if is_expanded(p) {
+            kept := []
+            for q := 0; q < tree_expanded.len; q++ {
+                if tree_expanded[q] != p { kept.push(tree_expanded[q]) }
+            }
+            tree_expanded = kept
+        } else {
+            tree_expanded.push(p)
+        }
+        tree_rebuild()
+    } else {
+        open_path(tree_path[k])
+        tree_focus = false
+    }
+    dirty = true
+}
+
+tree_nav := (f) {
+    if tree_name.len == 0 return
+    if f == 65 {
+        tree_move(0 - 1)
+    } else if f == 66 {
+        tree_move(1)
+    } else if f == 67 {
+        if tree_isdir[tree_sel] == false or is_expanded(tree_path[tree_sel]) == false { tree_activate(tree_sel) }
+    } else if f == 68 {
+        if tree_isdir[tree_sel] == true and is_expanded(tree_path[tree_sel]) { tree_activate(tree_sel) }
+    }
+}

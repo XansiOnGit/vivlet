@@ -1,0 +1,227 @@
+#import "core/io"
+#import "core/strings"
+#import "state.vivi"
+
+// small helpers
+
+repeat_str := (s, count) {
+    if count <= 0 return ""
+    out := ""
+    cur := s
+    n := count
+    while n > 0 {
+        if n % 2 == 1 { out ~= cur }
+        n /= 2
+        if n > 0 { cur ~= cur }
+    }
+    return out
+}
+
+new_rows := () { return [""] }
+
+base_name := (p) {
+    start := 0
+    for i := 0; i < _len(p); i++ {
+        if p.char_at(i) == "/" { start = i + 1 }
+    }
+    return substring(p, start, _len(p))
+}
+
+join_path := (a, b) {
+    if has_suffix(a, "/") return a ~ b
+    return a ~ "/" ~ b
+}
+
+matching_close := (code) {
+    if code == 91 return 93
+    if code == 60 return 62
+    if code == 34 return 34
+    if code == 39 return 39
+    if code == 123 return 125
+    if code == 40 return 41
+    return 0
+}
+
+is_closing_char := (code) {
+    return code == 93 or code == 62 or code == 34 or code == 39 or code == 125 or code == 41
+}
+
+// every edit goes through here so autosave knows when you last typed
+edit_mark := () {
+    modified = true
+    last_edit = _timestamp()
+}
+
+// everything before the last slash, "" when there is none
+parent_dir := (p) {
+    last := 0 - 1
+    for i := 0; i < _len(p) - 1; i++ {
+        if p.char_at(i) == "/" { last = i }
+    }
+    if last < 0 { return "" }
+    if last == 0 { return "/" }
+    return substring(p, 0, last)
+}
+
+parse_posint := (s, fallback) {
+    n := 0
+    digits := 0
+    for i := 0; i < _len(s); i++ {
+        c := i32(rune(s.char_at(i)))
+        if c >= 48 and c <= 57 {
+            if digits < 6 {
+                n = n * 10 + (c - 48)
+                digits++
+            }
+        } else if c != 32 {
+            return fallback
+        }
+    }
+    if digits == 0 { return fallback }
+    return n
+}
+
+clamp_secs := () {
+    if autosave_secs < 1 autosave_secs = 1
+    if autosave_secs > 3600 autosave_secs = 3600
+}
+
+// wraps a string in single quotes for sh
+shell_quote := (s) {
+    out := ""
+    out = out ~ rune(39)
+    for i := 0; i < _len(s); i++ {
+        c := s.char_at(i)
+        if i32(rune(c)) == 39 {
+            out = out ~ rune(39) ~ rune(92) ~ rune(39) ~ rune(39)
+        } else {
+            out = out ~ c
+        }
+    }
+    return out ~ rune(39)
+}
+
+// File system helpers stuff like that i needed it :p
+fs_touch := (path) {
+    _run("touch " ~ shell_quote(path))
+}
+
+fs_mkdir := (path) {
+    _run("mkdir -p " ~ shell_quote(path))
+}
+
+fs_rm := (path) {
+    _run("rm -rf " ~ shell_quote(path))
+}
+
+fs_mv := (src, dest) {
+    _run("mv " ~ shell_quote(src) ~ " " ~ shell_quote(dest))
+}
+
+// sticky scroll helpers
+
+indent_of := (s) {
+    n := 0
+    while n < _len(s) and s.char_at(n) == " " { n++ }
+    return n
+}
+
+is_blank := (l) {
+    return indent_of(l) >= _len(l)
+}
+
+last_code := (t) {
+    return i32(rune(t.char_at(_len(t) - 1)))
+}
+
+has_code := (t, code) {
+    for i := 0; i < _len(t); i++ {
+        if i32(rune(t.char_at(i))) == code { return true }
+    }
+    return false
+}
+
+// t is a trimmed, non empty line. function-like headers only, not if/for/while
+is_scope_header := (t) {
+    if has_prefix(t, "def ") or has_prefix(t, "class ") or has_prefix(t, "fn ") or has_prefix(t, "func ") or has_prefix(t, "function ") { return true }
+    if last_code(t) != 123 { return false }
+    if i32(rune(t.char_at(0))) == 125 { return false }
+    if has_prefix(t, "if ") or has_prefix(t, "else") or has_prefix(t, "while ") or has_prefix(t, "for ") or has_prefix(t, "switch ") or has_prefix(t, "try") or has_prefix(t, "catch") { return false }
+    return has_code(t, 40) and has_code(t, 41)
+}
+
+// row of the function header that encloses `row`, or -1.
+// walks up looking for a less indented line, giving up after 300 lines
+find_scope := (row) {
+    if row < 0 or row >= lines.len { return 0 - 1 }
+    ref := 0
+    start := row - 1
+    if is_blank(lines[row]) {
+        r := row - 1
+        while r >= 0 and is_blank(lines[r]) { r-- }
+        if r < 0 { return 0 - 1 }
+        ref = indent_of(lines[r])
+        if last_code(trim(lines[r])) == 123 { ref += 1 }
+        start = r
+    } else {
+        ref = indent_of(lines[row])
+    }
+    limit := start - 300
+    if limit < 0 limit = 0
+    i := start
+    while i >= limit {
+        ln := lines[i]
+        if !is_blank(ln) {
+            ind := indent_of(ln)
+            if ind < ref {
+                if is_scope_header(trim(ln)) { return i }
+                ref = ind
+            }
+        }
+        i--
+    }
+    return 0 - 1
+}
+
+layout := () {
+    TW = 28
+    if TERM_W < 80 TW = TERM_W / 3
+    ED_X = 1
+    if tree_open ED_X = TW + 2
+    VIEW_W = TERM_W - ED_X
+    VIEW_H = TERM_H - 2
+    if VIEW_W < 10 VIEW_W = 10
+    if VIEW_H < 3 VIEW_H = 3
+}
+
+draw_box := (top, left, w, title, rows_in) {
+    cursor_hide()
+    cursor_to(top, left)
+    print("╭─ " ~ title ~ " " ~ repeat_str("─", w - _len(title) - 3) ~ "╮")
+    for q := 0; q < rows_in.len; q++ {
+        txt := rows_in[q]
+        if _len(txt) > w - 2 txt = substring(txt, 0, w - 2)
+        cursor_to(top + 1 + q, left)
+        print("│ " ~ txt ~ repeat_str(" ", w - 1 - _len(txt)) ~ "│")
+    }
+    cursor_to(top + 1 + rows_in.len, left)
+    print("╰" ~ repeat_str("─", w) ~ "╯")
+}
+
+confirm := (msg) {
+    w := 46
+    if w > TERM_W - 2 w = TERM_W - 2
+    top := (TERM_H / 2) - 2
+    if top < 2 top = 2
+    left := ((TERM_W - w - 2) / 2) + 1
+    if left < 1 left = 1
+    while true {
+        draw_box(top, left, w, "Confirm", [msg, "", "y: yes     n / Esc: no"])
+        raw := _read(0, 64)
+        if raw == null or _len(raw) == 0 continue
+        code := i32(rune(raw.char_at(0)))
+        if code == 121 or code == 89 return true
+        if code == 110 or code == 78 return false
+        if code == 27 and _len(raw) == 1 return false
+    }
+}

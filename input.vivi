@@ -1,0 +1,194 @@
+#import "core/strings"
+#import "state.vivi"
+#import "util.vivi"
+#import "tabs.vivi"
+#import "tree.vivi"
+#import "editing.vivi"
+#import "treeops.vivi"
+#import "menus.vivi"
+#import "session.vivi"
+#import "git.vivi"
+#import "search.vivi"
+#import "picker.vivi"
+#import "mouse.vivi"
+#import "vim.vivi"
+#import "render.vivi"
+
+process_input := () {
+    n := _len(buf)
+    idx := 0
+    single := n == 1
+
+    while idx < n {
+        code := i32(rune(buf.char_at(idx)))
+
+        if code == 27 {
+            if idx + 1 >= n {
+                if ctx_menu_open {
+                    ctx_menu_open = false
+                    dirty = true
+                    idx++
+                    continue
+                }
+                break
+            }
+            
+            nxt := buf.char_at(idx + 1)
+            if nxt == "[" {
+                used := parse_csi(buf, idx)
+                if used == 0 { break }
+                
+                if ctx_menu_open {
+                    f := seq_final
+                    if f == 65 {
+                        ctx_menu_sel--
+                        if ctx_menu_sel < 0 ctx_menu_sel = ctx_menu_items.len - 1
+                        draw_ctx_menu()
+                    } else if f == 66 {
+                        ctx_menu_sel++
+                        if ctx_menu_sel >= ctx_menu_items.len ctx_menu_sel = 0
+                        draw_ctx_menu()
+                    }
+                    idx += used
+                    continue
+                }
+                
+                handle_csi()
+                idx += used
+            } else if nxt == "O" {
+                if idx + 2 >= n { break }
+                if in_paste == false { nav_final(i32(rune(buf.char_at(idx + 2)))) }
+                idx += 3
+            } else {
+                if in_paste == false { 
+                    if ctx_menu_open {
+                        ctx_menu_open = false
+                        dirty = true
+                    } else {
+                        handle_esc_key() 
+                    }
+                }
+                idx++
+            }
+            continue
+        }
+        
+        if ctx_menu_open {
+            if code == 13 or code == 10 {
+                if ctx_menu_sel == 0 {
+                    if ctx_menu_items[0] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
+                    else { rename_tree_item(tree_sel) }
+                } else if ctx_menu_sel == 1 {
+                    if ctx_menu_items[1] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
+                    else { delete_tree_item(tree_sel) }
+                } else if ctx_menu_sel == 2 { rename_tree_item(tree_sel) }
+                else if ctx_menu_sel == 3 { delete_tree_item(tree_sel) }
+                ctx_menu_open = false
+                dirty = true
+            } else if code == 107 {
+                ctx_menu_sel--
+                if ctx_menu_sel < 0 ctx_menu_sel = ctx_menu_items.len - 1
+                draw_ctx_menu()
+            } else if code == 106 {
+                ctx_menu_sel++
+                if ctx_menu_sel >= ctx_menu_items.len ctx_menu_sel = 0
+                draw_ctx_menu()
+            }
+            idx++
+            continue
+        }
+
+        if in_paste {
+            paste_char(code)
+            idx++
+            continue
+        }
+
+        if vim_mode and !vim_insert {
+            handle_vim_normal(code)
+            idx++
+            continue
+        }
+
+        if code == 17 {
+            do_quit()
+            if running == false return
+        } else if code == 11 {
+            do_settings()
+        } else if code == 31 {
+            do_help()
+        } else if code == 7 {
+            git_menu()
+        } else if code == 6 {
+            do_search()
+        } else if code == 3 {
+            copy_clipboard()
+        } else if code == 22 {
+            paste_clipboard()
+        } else if code == 19 {
+            do_save()
+        } else if code == 20 {
+            do_menu()
+        } else if code == 15 {
+            do_open_file()
+        } else if code == 2 {
+            toggle_tree()
+        } else if code == 23 {
+            close_tab(cur_tab)
+        } else if code == 14 {
+            next_tab(1)
+        } else if code == 16 {
+            next_tab(0 - 1)
+        } else if tree_focus {
+            if code == 13 or code == 10 { 
+                tree_activate(tree_sel) 
+            } else if code == 14 {
+                if tree_name.len > 0 and tree_isdir[tree_sel] { 
+                    new_file_in_tree(tree_path[tree_sel]) 
+                } else { 
+                    new_file_in_tree(parent_dir(tree_path[tree_sel])) 
+                }
+            } else if code == 6 {
+                if tree_name.len > 0 and tree_isdir[tree_sel] { 
+                    new_folder_in_tree(tree_path[tree_sel]) 
+                } else { 
+                    new_folder_in_tree(parent_dir(tree_path[tree_sel])) 
+                }
+            } else if code == 18 {
+                rename_tree_item(tree_sel)
+            } else if code == 4 {
+                delete_tree_item(tree_sel)
+            } else if code == 109 {
+                open_context_menu(2, 2, tree_sel)
+            }
+        } else if code == 13 or code == 10 {
+            insert_newline(true)
+        } else if code == 127 or code == 8 {
+            do_backspace()
+        } else if code >= 32 and code <= 126 {
+            close_code := matching_close(code)
+
+            is_skipping := false
+            if single and is_closing_char(code) and cx < lines[cy].len {
+                if i32(rune(lines[cy].char_at(cx))) == code {
+                    is_skipping = true
+                }
+            }
+
+            if is_skipping {
+                cx++
+            } else if single and close_code != 0 {
+                insert_char(code)
+                insert_char(close_code)
+                cx--
+                edit_mark()
+            } else {
+                insert_char(code)
+            }
+        }
+        idx++
+    }
+
+    if idx < n { buf = substring(buf, idx, n) } else { buf = "" }
+    dirty = true
+}

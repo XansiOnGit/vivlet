@@ -1,0 +1,127 @@
+#import "core/io"
+#import "core/sys" as sys
+#import "vvtoml/vvtoml"
+#import "state.vivi"
+#import "util.vivi"
+
+// config: all of it lives in ~/.config/vivlet/editor.toml
+
+cfg_bool := (node, key, fallback) {
+    v := toml_find(node, key)
+    if v == bool { return v }
+    return fallback
+}
+
+cfg_int := (node, key, fallback) {
+    v := toml_find(node, key)
+    if v == null or v == bool or v == string { return fallback }
+    return i32(v)
+}
+
+cfg_strings := (node, key) {
+    out := []
+    v := toml_find(node, key)
+    if v == null { return out }
+    for item in v {
+        if item == string and _len(item) > 0 { out.push(item) }
+    }
+    return out
+}
+
+// puts item first, drops the old copy, keeps at most cap entries
+cfg_push := (list, item, cap) {
+    out := [item]
+    for q := 0; q < list.len; q++ {
+        if list[q] != item and out.len < cap { out.push(list[q]) }
+    }
+    return out
+}
+
+// small blocking alert box for dependencies
+alert_box := (title, lines) {
+    println("\n--- " ~ title ~ " ---")
+    for l in lines { println(l) }
+    print("\nPress any key to continue...")
+    while true {
+        raw := _read(0, 64)
+        if raw != null and _len(raw) > 0 { break }
+    }
+    clear_screen()
+}
+
+startup_check := () {
+    res := sys.capture("command -v gh")
+    if res[0] != 0 {
+        eprintln("Please install git cli using your operating systems package manager")
+        exit(1)
+    }
+    
+    auth := sys.capture("gh auth status > /dev/null 2>&1")
+    if auth[0] != 0 {
+        alert_box("Dependency Check", [
+            "GitHub CLI is installed, but you are not signed in.",
+            "Please sign into git using: gh auth login"
+        ])
+    }
+}
+
+save_config := () {
+    if cfg_locked or _len(cfg_path) == 0 { return }
+    settings := [
+        "vim_mode": vim_mode,
+        "autosave": autosave_on,
+        "autosave_seconds": autosave_secs,
+        "sticky_scroll": sticky_on
+    ]
+    recent := [
+        "dirs": cfg_dirs,
+        "files": cfg_files
+    ]
+    doc := ["settings": settings, "recent": recent]
+    if file_exists(cfg_path) == false {
+        _run("mkdir -p '" ~ cfg_dir ~ "'")
+    }
+    file_write(cfg_path, toml_stringify(doc))
+}
+
+load_config := () {
+    cfg_dir = sys.expand_path("~/.config/vivlet")
+    cfg_path = cfg_dir ~ "/editor.toml"
+    if file_exists(cfg_path) == false { return }
+    text := file_read(cfg_path)
+    if text == null { return }
+    doc := toml_parse(text)
+    if toml_error() != null {
+        cfg_locked = true
+        status_msg = "editor.toml error, not saving: " ~ toml_error()
+        return
+    }
+    if doc == null { return }
+    st := toml_find(doc, "settings")
+    if st != null {
+        vim_mode = cfg_bool(st, "vim_mode", vim_mode)
+        autosave_on = cfg_bool(st, "autosave", autosave_on)
+        autosave_secs = cfg_int(st, "autosave_seconds", autosave_secs)
+        sticky_on = cfg_bool(st, "sticky_scroll", sticky_on)
+        clamp_secs()
+    }
+    rc := toml_find(doc, "recent")
+    if rc != null {
+        cfg_dirs = cfg_strings(rc, "dirs")
+        cfg_files = cfg_strings(rc, "files")
+    }
+}
+
+cfg_note_dir := (p) {
+    if _len(p) == 0 { return }
+    cfg_dirs = cfg_push(cfg_dirs, p, 8)
+    save_config()
+}
+
+cfg_note_file := (p) {
+    if _len(p) == 0 { return }
+    cfg_files = cfg_push(cfg_files, p, 8)
+    d := parent_dir(p)
+    if _len(d) > 0 { cfg_dirs = cfg_push(cfg_dirs, d, 8) }
+    save_config()
+}
