@@ -1,5 +1,6 @@
 #import "core/io"
 #import "core/strings"
+#import "core/time"
 #import "state.vivi"
 
 // small helpers
@@ -49,7 +50,7 @@ is_closing_char := (code) {
 // every edit goes through here so autosave knows when you last typed
 edit_mark := () {
     modified = true
-    last_edit = _timestamp()
+    last_edit = clock(.TIMESTAMP)
 }
 
 // everything before the last slash, "" when there is none

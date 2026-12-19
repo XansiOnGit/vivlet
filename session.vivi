@@ -1,5 +1,6 @@
 #import "core/io"
 #import "core/strings"
+#import "core/time"
 #import "state.vivi"
 #import "util.vivi"
 #import "config.vivi"
@@ -65,7 +66,7 @@ autosave_tick := () {
         if t != cur_tab and tab_mod[t] == true and _len(tab_paths[t]) > 0 { pending = true }
     }
     if pending == false { return }
-    if _timestamp() - last_edit < autosave_secs { return }
+    if clock(.TIMESTAMP) - last_edit < autosave_secs { return }
     n := save_all()
     status_msg = "Autosaved " ~ string(n) ~ " file(s)"
     dirty = true
