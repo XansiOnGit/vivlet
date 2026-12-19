@@ -1,6 +1,6 @@
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
+#import "core/sys"
 #import "state.vivi"
 #import "util.vivi"
 #import "tree.vivi"
@@ -109,13 +109,13 @@ paste_char := (code) {
 
 copy_clipboard := () {
     if _len(lines[cy]) == 0 return
-    sys.feed("wl-copy", lines[cy])
+    feed("wl-copy", lines[cy])
     status_msg = "Copied line to clipboard"
     dirty = true
 }
 
 paste_clipboard := () {
-    sys.redirect("wl-paste", "/tmp/vivlet_paste.tmp")
+    redirect("wl-paste", "/tmp/vivlet_paste.tmp")
     
     if file_exists("/tmp/vivlet_paste.tmp") {
         pasted_lines := file_lines("/tmp/vivlet_paste.tmp")

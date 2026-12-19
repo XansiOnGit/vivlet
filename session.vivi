@@ -1,6 +1,5 @@
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
 #import "state.vivi"
 #import "util.vivi"
 #import "config.vivi"
@@ -16,7 +15,7 @@ do_save := () {
         if p == null {
             status_msg = "Save cancelled"
         } else {
-            target := sys.expand_path(p)
+            target := expand_path(p)
             if _len(target) == 0 or has_suffix(target, "/") {
                 status_msg = "Save cancelled (no file name)"
             } else {

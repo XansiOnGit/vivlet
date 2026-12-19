@@ -1,14 +1,8 @@
 // vivlet 1.2.1 - a "smol itty bitty" pretty well featured text editor written in Vivi and file trees too :chad:
 // created by Xansidev - github:XansiOnGit
-// i was just adding features until i didn't want to anymore
-// 1.1.7: Native syscalls, no more bash subprocesses for IO, thank jesus.
-// and a vim mode for you F r e a k s
-// 1.2.0: file picker, toml config in ~/.config/vivlet, autosave, sticky scroll, git menu. etc. took me 2 days :3
-// 1.2.1: search (Ctrl+F), git branch switcher. tiny update
-// May attempt
 
 #import "core/io"
-#import "core/sys" as sys
+#import "core/sys"
 
 #import "state.vivi"
 #import "util.vivi"
@@ -32,7 +26,7 @@ init_tabs := () {
 }
 
 init_from_args := () {
-    tree_root = sys.abs_dir(".")
+    tree_root = abs_dir(".")
 
     raw_cmd := file_read("/proc/self/cmdline")
     if raw_cmd == null return
@@ -50,11 +44,10 @@ init_from_args := () {
     }
 
     if cli_args.len >= 3 {
-        target := sys.expand_path(cli_args[2])
-        if sys.is_dir(target) { set_root(target) } else { open_path(target) }
+        target := expand_path(cli_args[2])
+        if is_dir(target) { set_root(target) } else { open_path(target) }
     }
 }
-
 poll_mem := _mmap(16)
 
 input_ready := (ms) {
@@ -83,8 +76,8 @@ run_editor := () {
             frame_count++
             if frame_count >= 3 {
                 frame_count = 0
-                if sys.sigwinch_poll() {
-                    sz := sys.term_size()
+                if sigwinch_poll() {
+                    sz := term_size()
                     TERM_W = sz[0]
                     TERM_H = sz[1]
                     layout()
@@ -107,12 +100,12 @@ init_tabs()
 init_from_args()
 startup_check()
 
-sys.tty_raw()
-sys.sigwinch_init() 
+tty_raw()
+sigwinch_init() 
 
 print(CSI ~ "?1049h" ~ CSI ~ "?1000h" ~ CSI ~ "?1006h" ~ CSI ~ "?2004h")
 
-sz := sys.term_size()
+sz := term_size()
 TERM_W = sz[0]
 TERM_H = sz[1]
 layout()
@@ -127,8 +120,8 @@ try {
 }
 
 print(CSI ~ "?2004l" ~ CSI ~ "?1006l" ~ CSI ~ "?1000l" ~ CSI ~ "?1049l" ~ CSI ~ "?25h")
-sys.sigwinch_close()
-sys.tty_restore()
+sigwinch_close()
+tty_restore()
 
 if _len(crash_msg) > 0 {
     println("vivlet crashed: " ~ crash_msg)

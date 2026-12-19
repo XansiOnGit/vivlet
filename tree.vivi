@@ -1,4 +1,4 @@
-#import "core/sys" as sys
+#import "core/io"
 #import "state.vivi"
 #import "util.vivi"
 #import "tabs.vivi"
@@ -14,7 +14,7 @@ is_expanded := (p) {
 
 tree_add := (dir, depth) {
     if tree_name.len > 3000 return
-    entries := sys.list_dir(dir) 
+    entries := list_dir(dir) 
     if entries == null return
 
     dirs := []
@@ -22,7 +22,7 @@ tree_add := (dir, depth) {
     for q := 0; q < entries.len; q++ {
         en := entries[q]
         full := join_path(dir, en)
-        if sys.is_dir(full) {
+        if is_dir(full) {
             dirs.push(en)
         } else {
             files.push(en)

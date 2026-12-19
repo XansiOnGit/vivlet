@@ -1,6 +1,5 @@
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
 #import "state.vivi"
 #import "util.vivi"
 #import "config.vivi"
@@ -54,7 +53,7 @@ prompt_text := (label, initial) {
 }
 
 set_root := (path) {
-    ap := sys.abs_dir(path)
+    ap := abs_dir(path)
     if _len(ap) == 0 {
         status_msg = "Not a folder: " ~ path
         return
@@ -84,7 +83,7 @@ pk_build := (dir, mode, recent_view) {
     if recent_view {
         shown := 0
         for q := 0; q < cfg_dirs.len; q++ {
-            if sys.is_dir(cfg_dirs[q]) {
+            if is_dir(cfg_dirs[q]) {
                 tag := "[dir]  "
                 if shown == 0 { tag = "[last] " }
                 pk_label.push(tag ~ cfg_dirs[q])
@@ -116,14 +115,14 @@ pk_build := (dir, mode, recent_view) {
         pk_path.push(parent_dir(dir))
     }
 
-    entries := sys.list_dir(dir)
+    entries := list_dir(dir)
     if entries == null { return }
     dirs := []
     files := []
     for q := 0; q < entries.len; q++ {
         en := string(entries[q])
         if pk_hidden == false and has_prefix(en, ".") { continue }
-        if sys.is_dir(join_path(dir, en)) {
+        if is_dir(join_path(dir, en)) {
             dirs.push(en)
         } else if mode == "file" {
             files.push(en)
@@ -145,7 +144,7 @@ pk_build := (dir, mode, recent_view) {
 
 file_picker := (mode, start) {
     dir := start
-    if _len(dir) == 0 or sys.is_dir(dir) == false { dir = sys.abs_dir(".") }
+    if _len(dir) == 0 or is_dir(dir) == false { dir = abs_dir(".") }
     recent_view := false
     need_build := true
     sel := 0
@@ -257,7 +256,7 @@ file_picker := (mode, start) {
             pk_hidden = !pk_hidden
             need_build = true
         } else if code == 126 {
-            home := sys.abs_dir(sys.expand_path("~/"))
+            home := abs_dir(expand_path("~/"))
             if _len(home) > 0 {
                 dir = home
                 recent_view = false
@@ -266,10 +265,10 @@ file_picker := (mode, start) {
         } else if code == 47 {
             typed := prompt_text("Go to: ", join_path(dir, ""))
             if typed != null {
-                target := sys.expand_path(typed)
+                target := expand_path(typed)
                 if _len(target) > 0 {
-                    if sys.is_dir(target) {
-                        ab := sys.abs_dir(target)
+                    if is_dir(target) {
+                        ab := abs_dir(target)
                         if _len(ab) > 0 { dir = ab }
                         recent_view = false
                         need_build = true
@@ -303,8 +302,8 @@ file_picker := (mode, start) {
 
 picker_start := () {
     if _len(tree_root) > 0 { return tree_root }
-    if cfg_dirs.len > 0 and sys.is_dir(cfg_dirs[0]) { return cfg_dirs[0] }
-    return sys.abs_dir(".")
+    if cfg_dirs.len > 0 and is_dir(cfg_dirs[0]) { return cfg_dirs[0] }
+    return abs_dir(".")
 }
 
 do_open_folder := () {
@@ -318,7 +317,7 @@ do_open_file := () {
     start := picker_start()
     if _len(current_file) > 0 {
         d := parent_dir(current_file)
-        if _len(d) > 0 and sys.is_dir(d) { start = d }
+        if _len(d) > 0 and is_dir(d) { start = d }
     }
     p := file_picker("file", start)
     if p != null { open_path(p) }

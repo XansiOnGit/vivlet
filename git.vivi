@@ -1,6 +1,6 @@
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
+#import "core/sys"
 #import "state.vivi"
 #import "util.vivi"
 #import "editing.vivi"
@@ -12,15 +12,15 @@
 git_dir := () {
     if _len(current_file) > 0 {
         d := parent_dir(current_file)
-        if _len(d) > 0 and sys.is_dir(d) { return d }
+        if _len(d) > 0 and is_dir(d) { return d }
     }
     if _len(tree_root) > 0 { return tree_root }
-    return sys.abs_dir(".")
+    return abs_dir(".")
 }
 
 git_run := (dir, args) {
     cmd := "GIT_TERMINAL_PROMPT=0 git -C " ~ shell_quote(dir) ~ " " ~ args ~ " 2>&1"
-    return sys.capture(cmd)
+    return capture(cmd)
 }
 
 git_box := (title, rows) {

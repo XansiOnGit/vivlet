@@ -1,5 +1,4 @@
 #import "core/io"
-#import "core/sys" as sys
 #import "state.vivi"
 #import "util.vivi"
 #import "tree.vivi"
@@ -82,7 +81,7 @@ toggle_tree := () {
     if tree_open == false {
         tree_open = true
         tree_focus = true
-        if _len(tree_root) == 0 { tree_root = sys.abs_dir(".") }
+        if _len(tree_root) == 0 { tree_root = abs_dir(".") }
         tree_rebuild()
     } else if tree_focus == false {
         tree_focus = true

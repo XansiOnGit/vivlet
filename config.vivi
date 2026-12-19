@@ -1,5 +1,5 @@
 #import "core/io"
-#import "core/sys" as sys
+#import "core/sys"
 #import "vvtoml/vvtoml"
 #import "state.vivi"
 #import "util.vivi"
@@ -50,13 +50,13 @@ alert_box := (title, lines) {
 }
 
 startup_check := () {
-    res := sys.capture("command -v gh")
+    res := capture("command -v gh")
     if res[0] != 0 {
         eprintln("Please install git cli using your operating systems package manager")
         exit(1)
     }
     
-    auth := sys.capture("gh auth status > /dev/null 2>&1")
+    auth := capture("gh auth status > /dev/null 2>&1")
     if auth[0] != 0 {
         alert_box("Dependency Check", [
             "GitHub CLI is installed, but you are not signed in.",
@@ -85,7 +85,7 @@ save_config := () {
 }
 
 load_config := () {
-    cfg_dir = sys.expand_path("~/.config/vivlet")
+    cfg_dir = expand_path("~/.config/vivlet")
     cfg_path = cfg_dir ~ "/editor.toml"
     if file_exists(cfg_path) == false { return }
     text := file_read(cfg_path)

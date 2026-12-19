@@ -1,6 +1,5 @@
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
 #import "state.vivi"
 #import "util.vivi"
 #import "config.vivi"
@@ -58,7 +57,7 @@ do_menu := () {
     } else if choice == 3 {
         do_open_folder()
     } else if choice == 4 {
-        if cfg_dirs.len > 0 and sys.is_dir(cfg_dirs[0]) {
+        if cfg_dirs.len > 0 and is_dir(cfg_dirs[0]) {
             set_root(cfg_dirs[0])
         } else {
             status_msg = "No recent folder yet"
