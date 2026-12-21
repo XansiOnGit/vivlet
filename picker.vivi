@@ -1,34 +1,32 @@
 #import "core/io"
 #import "core/strings"
+#import "tuile.vivi"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
 #import "config.vivi"
 #import "tabs.vivi"
 #import "tree.vivi"
 #import "editing.vivi"
 
-prompt_text := (label, initial) {
+prompt_run := (label, initial) {
     typed := initial
     w := TERM_W - 8
     if w > 90 w = 90
     if w < 36 w = 36
     if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - 1
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
 
     while true {
         content := label ~ typed
         if _len(content) > w - 2 {
             content = substring(content, _len(content) - (w - 2), _len(content))
         }
-        draw_box(top, left, w, "Input", [content, "Enter: OK  |  Esc: cancel"])
-        cursor_to(top + 1, left + 2 + _len(content))
-        cursor_show()
+        // the box adds a space before the text, so the cursor sits one column in
+        ui_prompt("input", "Input", w, [content, "Enter: OK  |  Esc: cancel"], 1 + _len(content), 0)
 
         raw := _read(0, 256)
         if raw == null or _len(raw) == 0 continue
+        if ui_eat_mouse(raw) { continue }
 
         n := _len(raw)
         i := 0
@@ -50,6 +48,12 @@ prompt_text := (label, initial) {
             i++
         }
     }
+}
+
+prompt_text := (label, initial) {
+    answer := prompt_run(label, initial)
+    ui_end("input")
+    return answer
 }
 
 set_root := (path) {
@@ -142,7 +146,7 @@ pk_build := (dir, mode, recent_view) {
     }
 }
 
-file_picker := (mode, start) {
+file_picker_run := (mode, start) {
     dir := start
     if _len(dir) == 0 or is_dir(dir) == false { dir = abs_dir(".") }
     recent_view := false
@@ -158,10 +162,6 @@ file_picker := (mode, start) {
     vis := TERM_H - 9
     if vis > 16 vis = 16
     if vis < 3 vis = 3
-    top := (TERM_H - (vis + 5)) / 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     title := "Open file"
     if mode == "dir" title = "Open folder"
 
@@ -197,10 +197,13 @@ file_picker := (mode, start) {
             }
         }
         rows.push("Enter open  Bksp up  Tab recent  / path  . hidden  Esc")
-        draw_box(top, left, w, title, rows)
+        pid := ui_dialog("pick", title, w, rows)
+        pg := tui_geom(pid)
+        top := pg[1]
 
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         act := false
         go_up := false
@@ -300,6 +303,12 @@ file_picker := (mode, start) {
     }
 }
 
+file_picker := (mode, start) {
+    chosen := file_picker_run(mode, start)
+    ui_end("pick")
+    return chosen
+}
+
 picker_start := () {
     if _len(tree_root) > 0 { return tree_root }
     if cfg_dirs.len > 0 and is_dir(cfg_dirs[0]) { return cfg_dirs[0] }
@@ -309,7 +318,6 @@ picker_start := () {
 do_open_folder := () {
     p := file_picker("dir", picker_start())
     if p != null { set_root(p) }
-    clear_screen()
     dirty = true
 }
 
@@ -321,6 +329,5 @@ do_open_file := () {
     }
     p := file_picker("file", start)
     if p != null { open_path(p) }
-    clear_screen()
     dirty = true
 }

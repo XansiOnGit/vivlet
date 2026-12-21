@@ -26,6 +26,11 @@ win_path := ""
 autosave_on := false
 autosave_secs := 30
 sticky_on := true
+// border style of the tree, editor and dialogs
+BOX_TYPES := ["rounded", "single", "double", "heavy", "ascii"]
+box_type := "rounded"
+tree_w := 28
+tree_side := "left"      // which side the tree is docked on: left or right
 f64 last_edit := 0.0
 cfg_dir := ""
 cfg_path := ""
@@ -47,8 +52,32 @@ TERM_W := 80
 TERM_H := 24
 VIEW_W := 60
 VIEW_H := 20
-TW := 28
-ED_X := 1
+
+// tui boxes (ids), filled in by ui_setup()
+ed_box := 0 - 1
+tree_box := 0 - 1
+tabs_box := 0 - 1
+foot_box := 0 - 1
+
+// sticky scroll line, worked out in render() and drawn by the editor box
+show_sticky := false
+sticky_text := ""
+
+// dialog boxes by name (see ui.vivi)
+ui_names := []
+ui_ids := []
+ui_sigs := []
+ui_rows := []
+ui_user := []            // per dialog: true once you moved or resized it, so it keeps that
+
+// pointer drags
+tab_drag := 0 - 1        // tab being dragged to a new spot
+tree_moving := false     // dragging the tree by its title to the other side
+file_drag := 0 - 1       // tree row being dragged
+file_drag_on := false    // moved far enough to count as a drag, not a click
+file_drag_x := 0
+file_drag_y := 0
+drop_k := 0 - 1          // tree row a dragged file would land in (highlighted)
 
 // Context menu state
 ctx_menu_open := false
@@ -56,6 +85,8 @@ ctx_menu_x := 0
 ctx_menu_y := 0
 ctx_menu_items := []
 ctx_menu_sel := 0
+ctx_k := 0 - 1           // tree row the menu is about, -1 for the root / empty space
+ctx_dir := ""            // folder that New File / New Folder create in
 
 // input state
 buf := ""

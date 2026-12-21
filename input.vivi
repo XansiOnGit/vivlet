@@ -1,5 +1,7 @@
 #import "core/strings"
+#import "tuile.vivi"
 #import "state.vivi"
+#import "ui.vivi"
 #import "util.vivi"
 #import "tabs.vivi"
 #import "tree.vivi"
@@ -39,6 +41,11 @@ process_input := () {
                 if used == 0 { break }
                 
                 if ctx_menu_open {
+                    if has_prefix(seq_params, "<") {
+                        handle_csi()
+                        idx += used
+                        continue
+                    }
                     f := seq_final
                     if f == 65 {
                         ctx_menu_sel--
@@ -75,16 +82,7 @@ process_input := () {
         
         if ctx_menu_open {
             if code == 13 or code == 10 {
-                if ctx_menu_sel == 0 {
-                    if ctx_menu_items[0] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
-                    else { rename_tree_item(tree_sel) }
-                } else if ctx_menu_sel == 1 {
-                    if ctx_menu_items[1] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
-                    else { delete_tree_item(tree_sel) }
-                } else if ctx_menu_sel == 2 { rename_tree_item(tree_sel) }
-                else if ctx_menu_sel == 3 { delete_tree_item(tree_sel) }
-                ctx_menu_open = false
-                dirty = true
+                ctx_choose(ctx_menu_sel)
             } else if code == 107 {
                 ctx_menu_sel--
                 if ctx_menu_sel < 0 ctx_menu_sel = ctx_menu_items.len - 1
@@ -159,7 +157,8 @@ process_input := () {
             } else if code == 4 {
                 delete_tree_item(tree_sel)
             } else if code == 109 {
-                open_context_menu(2, 2, tree_sel)
+                tg := tui_geom(tree_box)
+                open_context_menu(tg[0] + 2, tg[1] + 1 + (tree_sel - tree_scroll), tree_sel)
             }
         } else if code == 13 or code == 10 {
             insert_newline(true)

@@ -7,6 +7,7 @@
 #import "tabs.vivi"
 #import "tree.vivi"
 #import "picker.vivi"
+#import "ui.vivi"
 
 do_save := () {
     if _len(current_file) > 0 {
@@ -23,7 +24,6 @@ do_save := () {
                 save_to_disk(target)
             }
         }
-        clear_screen()
     }
     dirty = true
 }
@@ -37,7 +37,6 @@ do_quit := () {
     }
     if count > 0 {
         if confirm("Unsaved changes in " ~ string(count) ~ " tab(s). Quit anyway?") == true { running = false }
-        clear_screen()
         dirty = true
     } else {
         running = false

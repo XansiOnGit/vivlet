@@ -1,43 +1,173 @@
 #import "core/strings"
+#import "tuile.vivi"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
+#import "config.vivi"
 #import "tabs.vivi"
 #import "tree.vivi"
 #import "editing.vivi"
 #import "treeops.vivi"
 #import "menus.vivi"
 
+// tabs: click switches (and starts a drag), the x closes
+
 tab_click := (mx) {
     if mx <= 3 { do_menu(); return }
     for q := 0; q < hit_tab.len; q++ {
         if mx >= hit_x0[q] and mx <= hit_x1[q] {
-            if mx >= hit_x1[q] - 2 { close_tab(hit_tab[q]) } else { switch_tab(hit_tab[q]) }
+            if mx >= hit_x1[q] - 2 {
+                close_tab(hit_tab[q])
+            } else {
+                switch_tab(hit_tab[q])
+                tab_drag = cur_tab
+            }
             return
         }
     }
 }
 
+// the dragged tab swaps places with the one the pointer reaches. a wider tab
+// needs the pointer a bit further in, so they don't flip back and forth
+tab_drag_to := (mx) {
+    di := 0 - 1
+    dw := 0
+    for q := 0; q < hit_tab.len; q++ {
+        if hit_tab[q] == tab_drag {
+            di = q
+            dw = hit_x1[q] - hit_x0[q] + 1
+        }
+    }
+    if di < 0 { return }
+    for q := 0; q < hit_tab.len; q++ {
+        if q == di { continue }
+        tw := hit_x1[q] - hit_x0[q] + 1
+        extra := tw - dw
+        if extra < 0 { extra = 0 }
+        go := false
+        if q > di and mx >= hit_x0[q] + extra and mx <= hit_x1[q] { go = true }
+        if q < di and mx <= hit_x1[q] - extra and mx >= hit_x0[q] { go = true }
+        if go {
+            move_tab(tab_drag, hit_tab[q])
+            tab_drag = cur_tab
+            return
+        }
+    }
+}
+
+// click inside the editor box (the border itself does nothing)
+editor_click := (mx, my) {
+    g := tui_geom(ed_box)
+    if my <= g[1] or my >= g[1] + g[3] - 1 { return }
+    if mx <= g[0] or mx >= g[0] + g[2] - 1 { return }
+    ny := (my - g[1] - 1) + scroll_y
+    if ny > lines.len - 1 ny = lines.len - 1
+    if ny < 0 ny = 0
+    cy = ny
+    nx := (mx - g[0] - 1) + scroll_x
+    if nx < 0 nx = 0
+    if nx > lines[cy].len nx = lines[cy].len
+    cx = nx
+}
+
+// tree row under the pointer, -1 for the title, borders and empty space
+tree_row_at := (mx, my) {
+    g := tui_geom(tree_box)
+    if my <= g[1] or my >= g[1] + g[3] - 1 { return 0 - 1 }
+    if mx <= g[0] or mx >= g[0] + g[2] - 1 { return 0 - 1 }
+    k := tree_scroll + (my - g[1] - 1)
+    if k >= 0 and k < tree_name.len { return k }
+    return 0 - 1
+}
+
+// while a file is being dragged: highlight the folder it would land in, say so in the status bar
+file_drag_over := (mx, my) {
+    drop_k = 0 - 1
+    dd := drop_dir_at(mx, my)
+    if _len(dd) == 0 {
+        status_msg = "Drop it inside the tree to move it"
+        return
+    }
+    for q := 0; q < tree_path.len; q++ {
+        if tree_path[q] == dd and tree_isdir[q] == true { drop_k = q }
+    }
+    status_msg = "Move " ~ tree_name[file_drag] ~ " -> " ~ base_name(dd) ~ "/"
+}
+
 handle_mouse := (b, mx, my, press) {
-    if ctx_menu_open and press {
-        if mx >= ctx_menu_x and mx <= ctx_menu_x + 24 and my >= ctx_menu_y and my <= ctx_menu_y + ctx_menu_items.len + 1 {
-            idx := my - ctx_menu_y - 1
-            if idx >= 0 and idx < ctx_menu_items.len {
-                ctx_menu_sel = idx
-                if ctx_menu_items[idx] == "New File" { new_file_in_tree(parent_dir(tree_path[tree_sel])) }
-                else if ctx_menu_items[idx] == "New Folder" { new_folder_in_tree(parent_dir(tree_path[tree_sel])) }
-                else if ctx_menu_items[idx] == "Rename" { rename_tree_item(tree_sel) }
-                else if ctx_menu_items[idx] == "Delete" { delete_tree_item(tree_sel) }
+    // an open context menu takes the next click
+    if ctx_menu_open and press and (b & 32) == 0 and b < 64 {
+        picked := 0 - 1
+        cid := ui_id("ctx")
+        if cid >= 0 {
+            cg := tui_geom(cid)
+            if mx > cg[0] and mx < cg[0] + cg[2] - 1 and my > cg[1] and my < cg[1] + cg[3] - 1 {
+                picked = my - cg[1] - 1
             }
         }
-        ctx_menu_open = false
+        if picked >= 0 {
+            ctx_choose(picked)
+        } else {
+            ctx_menu_open = false
+            ui_hide("ctx")
+        }
         dirty = true
         return
     }
 
+    // button held and moving
+    if (b & 32) != 0 {
+        if tui_drag >= 0 {
+            tui_mouse(b, mx, my, true)
+            layout()
+        } else if tab_drag >= 0 {
+            tab_drag_to(mx)
+        } else if tree_moving {
+            // the tree sticks to whichever half of the screen the pointer is in
+            side := "left"
+            if mx > TUI_W / 2 { side = "right" }
+            if side != tree_side {
+                tree_side = side
+                layout()
+            }
+        } else if file_drag >= 0 {
+            if file_drag_on == false {
+                dx := mx - file_drag_x
+                if dx < 0 { dx = 0 - dx }
+                dy := my - file_drag_y
+                if dy < 0 { dy = 0 - dy }
+                if dx + dy >= 2 { file_drag_on = true }
+            }
+            if file_drag_on { file_drag_over(mx, my) }
+        }
+        return
+    }
+
+    // button let go
+    if press == false {
+        was := tui_drag
+        tui_mouse(b, mx, my, false)
+        tab_drag = 0 - 1
+        if tree_moving {
+            tree_moving = false
+            save_config()
+        }
+        if was == tree_box { save_config() }
+        if file_drag >= 0 {
+            k := file_drag
+            on := file_drag_on
+            file_drag = 0 - 1
+            file_drag_on = false
+            drop_k = 0 - 1
+            if on { do_drop(k, mx, my) } else { tree_activate(k) }
+        }
+        return
+    }
+
     if b >= 64 and b < 128 {
-        if tree_open and mx <= TW {
+        if tree_open and tui_hit(mx, my) == tree_box {
             if b % 2 == 0 { tree_scroll -= 3 } else { tree_scroll += 3 }
-            mx_scroll := tree_name.len - (VIEW_H - 1)
+            mx_scroll := tree_name.len - tree_vis()
             if tree_scroll > mx_scroll tree_scroll = mx_scroll
             if tree_scroll < 0 tree_scroll = 0
         } else {
@@ -48,26 +178,55 @@ handle_mouse := (b, mx, my, press) {
         }
         return
     }
-    
-    if press == false return
-    if b >= 32 or b % 4 != 0 return
+
+    is_left := (b & 3) == 0
+    is_right := (b & 3) == 2
+    if is_left == false and is_right == false return
+
+    tab_drag = 0 - 1
+    tree_moving = false
+    file_drag = 0 - 1
+    file_drag_on = false
+    drop_k = 0 - 1
 
     if my == 1 {
-        tab_click(mx)
-    } else if my >= 2 and my <= VIEW_H + 1 {
-        if tree_open and mx <= TW {
-            tree_click(my - 2, b == 2) 
-        } else if tree_open == false or mx > TW + 1 {
-            tree_focus = false
-            ny := (my - 2) + scroll_y
-            if ny > lines.len - 1 ny = lines.len - 1
-            if ny < 0 ny = 0
-            cy = ny
-            nx := (mx - ED_X) + scroll_x
-            if nx < 0 nx = 0
-            if nx > lines[cy].len nx = lines[cy].len
-            cx = nx
+        if is_left { tab_click(mx) }
+        return
+    }
+    if my >= TUI_H return
+
+    // focus, raise and the grab of the tree's inner edge are the lib's job
+    if is_left {
+        tui_mouse(b, mx, my, true)
+        if tui_drag >= 0 {
+            if tui_drag == tree_box { tree_focus = true }
+            return
         }
+    }
+
+    hit := tui_hit(mx, my)
+    if tree_open and hit == tree_box {
+        // anywhere inside the tree focuses it
+        tree_focus = true
+        g := tui_geom(tree_box)
+        k := tree_row_at(mx, my)
+        if is_right {
+            if k >= 0 { tree_sel = k }
+            open_context_menu(mx, my, k)
+        } else if my == g[1] {
+            // the title bar drags the whole tree to the other side
+            tree_moving = true
+        } else if k >= 0 {
+            // a click opens it when you let go, a drag moves it into a folder
+            tree_sel = k
+            file_drag = k
+            file_drag_x = mx
+            file_drag_y = my
+            file_drag_on = false
+        }
+    } else if hit == ed_box {
+        tree_focus = false
+        if is_left { editor_click(mx, my) }
     }
 }
 
@@ -107,6 +266,20 @@ handle_csi := () {
             handle_mouse(i32(parts[0]), i32(parts[1]), i32(parts[2]), f == 77)
         }
         return
+    }
+
+    // shift+left / shift+right resizes the focused tree. it only grows away from its own side
+    if p == "1;2" and tree_focus and tree_open {
+        if f == 68 or f == 67 {
+            g := tui_geom(tree_box)
+            d := 1
+            if f == 68 { d = 0 - 1 }
+            if tree_side == "right" { d = 0 - d }
+            // set the width directly: tui_resize can't grow a box leftwards, layout() clamps and places it
+            tui_boxes[tree_box].w = g[2] + d
+            tui_dirty_all = true
+            return
+        }
     }
 
     if p == "1;5" {

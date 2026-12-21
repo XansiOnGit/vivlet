@@ -3,6 +3,7 @@
 #import "core/sys"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
 #import "editing.vivi"
 #import "picker.vivi"
 #import "session.vivi"
@@ -23,45 +24,80 @@ git_run := (dir, args) {
     return capture(cmd)
 }
 
-git_box := (title, rows) {
+git_w := () {
     w := TERM_W - 8
     if w > 90 w = 90
     if w < 40 w = 40
     if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H - (rows.len + 2)) / 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
-    draw_box(top, left, w, title, rows)
+    return w
+}
+
+git_box := (title, rows) {
+    ui_dialog("git", title, git_w(), rows)
 }
 
 show_output := (title, text) {
     parts := split(string(text), "\n")
-    rows := []
-    first := parts.len - 12
-    if first < 0 first = 0
-    for q := first; q < parts.len; q++ {
+    all := []
+    all_tones := []
+    for q := 0; q < parts.len; q++ {
         if _len(parts[q]) > 0 {
             line := parts[q]
+            all.push(line)
             if has_prefix(line, "+") and !has_prefix(line, "+++") {
-                rows.push(green(line))
+                all_tones.push("32")
             } else if has_prefix(line, "-") and !has_prefix(line, "---") {
-                rows.push(red(line))
+                all_tones.push("31")
             } else {
-                rows.push(line)
+                all_tones.push("")
             }
         }
     }
-    if rows.len == 0 { rows.push("(no output)") }
-    rows.push("")
-    rows.push("press any key")
-    clear_screen()
+    if all.len == 0 { all.push("(no output)"); all_tones.push("") }
+
+    // starts on the last lines, like before. the window can be resized, so how
+    // many lines fit is asked every time
+    scroll := all.len - 12
+    if scroll < 0 scroll = 0
     while true {
-        git_box(title, rows)
+        vis := ui_room("git", 14) - 2
+        if vis < 1 vis = 1
+        most := all.len - vis
+        if most < 0 most = 0
+        if scroll > most scroll = most
+        if scroll < 0 scroll = 0
+
+        rows := []
+        tones := []
+        for q := 0; q < vis; q++ {
+            if scroll + q < all.len {
+                rows.push(all[scroll + q])
+                tones.push(all_tones[scroll + q])
+            }
+        }
+        while rows.len < vis {
+            rows.push("")
+            tones.push("")
+        }
+        rows.push("")
+        tones.push("")
+        rows.push("Up/Down scroll   any other key: close")
+        tones.push("")
+
+        ui_toned("git", title, git_w(), rows, tones)
         raw := _read(0, 64)
-        if raw != null and _len(raw) > 0 { break }
+        if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
+        if _len(raw) >= 3 and i32(rune(raw.char_at(0))) == 27 and raw.char_at(1) == "[" {
+            f := i32(rune(raw.char_at(2)))
+            if f == 65 { scroll--; continue }
+            if f == 66 { scroll++; continue }
+            if f == 53 { scroll -= vis; continue }
+            if f == 54 { scroll += vis; continue }
+        }
+        break
     }
-    clear_screen()
+    ui_end("git")
     dirty = true
 }
 
@@ -174,7 +210,7 @@ git_checkout := (dir, branch) {
     show_output("Checked out", "Now on branch: " ~ branch)
 }
 
-branch_picker := (dir, branches, current) {
+branch_picker_run := (dir, branches, current) {
     w := TERM_W - 8
     if w > 60 w = 60
     if w < 40 w = 40
@@ -182,10 +218,6 @@ branch_picker := (dir, branches, current) {
     vis := TERM_H - 8
     if vis > 14 vis = 14
     if vis < 3 vis = 3
-    top := (TERM_H - (vis + 4)) / 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     sel := 0
     for q := 0; q < branches.len; q++ {
         if branches[q] == current { sel = q }
@@ -210,10 +242,11 @@ branch_picker := (dir, branches, current) {
             }
         }
         rows.push("Enter checkout   Up/Down move   Esc cancel")
-        draw_box(top, left, w, "Branches", rows)
+        ui_dialog("branch", "Branches", w, rows)
 
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         if code == 27 {
             if _len(raw) == 1 return null
@@ -232,14 +265,16 @@ branch_picker := (dir, branches, current) {
     }
 }
 
+branch_picker := (dir, branches, current) {
+    chosen := branch_picker_run(dir, branches, current)
+    ui_end("branch")
+    return chosen
+}
+
 git_menu := () {
     dir := git_dir()
     w := 55
     if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - 6
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     
     ctx := git_context(dir)
     repo := ctx[0]
@@ -259,13 +294,14 @@ git_menu := () {
     items := [header, branch_line, "", "[P] Commit all and push", "[U] Push only", "[L] Pull (fast-forward)", "[B] Switch branch", "[S] Status", "", "Esc: cancel"]
     choice := 0
     while choice == 0 {
-        draw_box(top, left, w,"git", items)
+        ui_dialog("gitmenu", "git", w, items)
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         if code == 27 {
             if _len(raw) == 1 {
-                clear_screen()
+                ui_end("gitmenu")
                 dirty = true
                 return
             }
@@ -278,7 +314,7 @@ git_menu := () {
         if code == 115 or code == 83 { choice = 4 }
     }
 
-    clear_screen()
+    ui_end("gitmenu")
     if choice == 1 {
         git_commit_push(dir)
     } else if choice == 5 {
@@ -307,6 +343,5 @@ git_menu := () {
             show_output("git status", res[1])
         }
     }
-    clear_screen()
     dirty = true
 }

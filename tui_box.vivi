@@ -1,0 +1,369 @@
+// tui_box.vivi make, move, fill and scroll boxes and shapes and such.
+#import "core/strings"
+#import "tui_defs.vivi"
+
+tui_ok := (id) {
+    if id < 0 or id >= tui_boxes.len { return false }
+    return tui_boxes[id].alive
+}
+
+tui_visible := (id) {
+    if !tui_ok(id) { return false }
+    return tui_boxes[id].shown
+}
+
+// [x, y, w, h] as drawn: kept inside the terminal without losing the stored values
+tui_geom := (id) {
+    w := tui_clamp(tui_boxes[id].w, TUI_MIN_W, TUI_W)
+    min_h := TUI_MIN_H
+    if tui_boxes[id].border == TuiBorder.None { min_h = 1 }   // one row bars
+    h := tui_clamp(tui_boxes[id].h, min_h, TUI_H)
+    x := tui_clamp(tui_boxes[id].x, 1, TUI_W - w + 1)
+    y := tui_clamp(tui_boxes[id].y, 1, TUI_H - h + 1)
+    return [x, y, w, h]
+}
+
+// size of the content area (inside border and entry line)
+tui_view := (id) {
+    g := tui_geom(id)
+    w := g[2]
+    h := g[3]
+    if tui_boxes[id].border != TuiBorder.None {
+        w -= 2
+        h -= 2
+    }
+    if tui_boxes[id].kind == TuiKind.Input { h -= 1 }
+    if h < 0 { h = 0 }
+    return [w, h]
+}
+
+tui_mark := (id) {
+    if tui_ok(id) { tui_boxes[id].dirty = true }
+}
+
+tui_count := (id) {
+    if tui_boxes[id].kind == TuiKind.List { return tui_raw[id].len }
+    return tui_wrapped[id].len
+}
+
+tui_max_scroll := (id) {
+    v := tui_view(id)
+    m := tui_count(id) - v[1]
+    if m < 0 { return 0 }
+    return m
+}
+
+tui_scroll_to := (id, line) {
+    n := tui_clamp(line, 0, tui_max_scroll(id))
+    if n != tui_boxes[id].scroll {
+        tui_boxes[id].scroll = n
+        tui_mark(id)
+    }
+}
+
+tui_scroll := (id, d) { tui_scroll_to(id, tui_boxes[id].scroll + d) }
+
+tui_rewrap := (id) {
+    if tui_boxes[id].kind == TuiKind.List { return }
+    v := tui_view(id)
+    out := []
+    for line in tui_raw[id] {
+        for part in tui_wrap_line(line, v[0]) { out.push(part) }
+    }
+    tui_wrapped[id] = out
+}
+
+tui_select := (id, i) {
+    n := tui_raw[id].len
+    if n == 0 { return }
+    i = tui_clamp(i, 0, n - 1)
+    if i != tui_boxes[id].sel {
+        tui_bo    }
+    v := tui_view(id)
+    if i < tui_boxes[id].scroll { tui_scroll_to(id, i) }
+    else if i >= tui_boxes[id].scroll + v[1] { tui_scroll_to(id, i - v[1] + 1) }
+}
+
+tui_can_focus := (id) {
+    if !tui_visible(id) { return false }
+    return tui_boxes[id].layer != TuiLayer.Background
+}
+
+tui_set_focus := (id) {
+    if !tui_can_focus(id) { return }
+    if tui_locked >= 0 and id != tui_locked { return }
+    if id == tui_focus { return }
+    tui_mark(tui_focus)
+    tui_focus = id
+    tui_mark(id)
+}
+
+tui_focus_next := (d) {
+    n := tui_boxes.len
+    if n == 0 or tui_locked >= 0 { return }
+    id := tui_focus
+    for i := 0; i < n; i++ {
+        id = (id + d + n) % n
+        if tui_can_focus(id) {
+            tui_set_focus(id)
+            return
+        }
+    }
+}
+
+// keeps tui_order sorted by layer, id goes to the top of its own layer
+tui_raise := (id) {
+    out := []
+    placed := false
+    for other in tui_order {
+        if other == id { continue }
+        if !placed and tui_boxes[other].layer > tui_boxes[id].layer {
+            out.push(id)
+            placed = true
+        }
+        out.push(other)
+    }
+    if !placed { out.push(id) }
+    tui_order = out
+    tui_mark(id)
+}
+
+// all input goes to this box until tui_unlock()
+tui_lock := (id) {
+    if !tui_can_focus(id) { return }
+    tui_locked = 0 - 1
+    tui_set_focus(id)
+    tui_locked = id
+    tui_raise(id)
+}
+
+tui_unlock := () {
+    tui_mark(tui_locked)
+    tui_locked = 0 - 1
+}
+
+// returns the new box id
+tui_box := (kind, title, x, y, w, h) {
+    id := tui_boxes.len
+    tui_boxes.push({
+        kind: kind,
+        title: title,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        border: TuiBorder.Single,
+        layer: TuiLayer.Normal,
+        style: "",          // SGR params for the whole box, eg "37;44"
+        accent: "36",       // SGR params for the focused border
+        shown: true,
+        alive: true,
+        dirty: true,
+        movable: false,
+        resizable: false,
+        grab: "corner",     // "corner" or "edge" (the whole bar)
+        sides: "rb",        // sides that can move: any of l r t b
+        scroll: 0,
+        sel: 0,
+        entry: "",
+        curx: 0 - 1,        // Custom boxes: cursor position inside the view, -1 hides it
+        cury: 0 - 1,
+        prev_lock: 0 - 1,
+        prev_focus: 0 - 1
+    })
+    tui_raw.push([])
+    tui_wrapped.push([])
+    tui_painters.push(tui_no_paint)
+    tui_raise(id)
+    if tui_focus < 0 { tui_set_focus(id) }
+    return id
+}
+
+tui_set_layer := (id, layer) {
+    tui_boxes[id].layer = layer
+    tui_raise(id)
+    tui_dirty_all = true
+    if layer == TuiLayer.Modal and tui_visible(id) {
+        tui_boxes[id].prev_lock = tui_locked
+        tui_lock(id)
+    } else if layer == TuiLayer.Background and tui_focus == id {
+        tui_focus = 0 - 1
+        tui_focus_next(1)
+    }
+}
+
+tui_show := (id) {
+    if !tui_ok(id) or tui_boxes[id].shown { return }
+    tui_boxes[id].shown = true
+    tui_dirty_all = true
+    tui_raise(id)
+    if tui_boxes[id].layer == TuiLayer.Modal {
+        tui_boxes[id].prev_focus = tui_focus
+        tui_boxes[id].prev_lock = tui_locked
+        tui_lock(id)
+    }
+}
+
+tui_hide := (id) {
+    if !tui_visible(id) { return }
+    tui_boxes[id].shown = false
+    tui_dirty_all = true
+    if tui_locked == id {
+        tui_locked = 0 - 1
+        prev := tui_boxes[id].prev_lock
+        if tui_visible(prev) { tui_lock(prev) }
+    }
+    if tui_focus == id {
+        tui_focus = 0 - 1
+        // topmost box that can take focus
+        for other in tui_order {
+            if tui_can_focus(other) { tui_focus = other }
+        }
+        // a closing popup hands focus back to whoever had it
+        back := tui_boxes[id].prev_focus
+        if tui_can_focus(back) { tui_focus = back }
+        tui_mark(tui_focus)
+    }
+}
+
+tui_close := (id) {
+    if !tui_ok(id) { return }
+    tui_hide(id)
+    tui_boxes[id].alive = false
+    tui_raw[id] = []
+    tui_wrapped[id] = []
+    tui_painters[id] = tui_no_paint
+    tui_dirty_all = true
+}
+
+// Custom boxes: f(id) returns the rows to draw (see TuiKind)
+tui_set_paint := (id, f) {
+    tui_painters[id] = f
+    tui_mark(id)
+}
+
+tui_move := (id, x, y) {
+    g := tui_geom(id)
+    x = tui_clamp(x, 1, TUI_W - g[2] + 1)
+    y = tui_clamp(y, 1, TUI_H - g[3] + 1)
+    if x == g[0] and y == g[1] { return }
+    tui_boxes[id].x = x
+    tui_boxes[id].y = y
+    tui_dirty_all = true
+}
+
+tui_resize := (id, w, h) {
+    g := tui_geom(id)
+    sides := tui_boxes[id].sides
+    if !tui_has(sides, "l") and !tui_has(sides, "r") { w = g[2] }
+    if !tui_has(sides, "t") and !tui_has(sides, "b") { h = g[3] }
+    w = tui_clamp(w, TUI_MIN_W, TUI_W - g[0] + 1)
+    h = tui_clamp(h, TUI_MIN_H, TUI_H - g[1] + 1)
+    if w == g[2] and h == g[3] { return }
+    tui_boxes[id].w = w
+    tui_boxes[id].h = h
+    tui_rewrap(id)
+    tui_scroll(id, 0)
+    tui_dirty_all = true
+}
+
+tui_set_border := (id, border) {
+    tui_boxes[id].border = border
+    tui_rewrap(id)
+    tui_dirty_all = true
+}
+
+tui_set_title := (id, title) {
+    tui_boxes[id].title = title
+    tui_mark(id)
+}
+
+tui_set_style := (id, style, accent) {
+    tui_boxes[id].style = style
+    tui_boxes[id].accent = accent
+    tui_mark(id)
+}
+
+tui_set_movable := (id, on) {
+    tui_boxes[id].movable = on
+    tui_mark(id)
+}
+
+tui_set_resizable := (id, on) {
+    tui_boxes[id].resizable = on
+    tui_mark(id)
+}
+
+// add text (may contain newlines). follows the bottom if you were already there
+tui_append := (id, text) {
+    follow := tui_boxes[id].scroll >= tui_max_scroll(id)
+    v := tui_view(id)
+    s := string(text)
+    pieces := [""]      // split panics on "", but a blank line is still valid
+    if _len(s) > 0 { pieces = split(s, "\n") }
+    for piece in pieces {
+        line := tui_clean(piece)
+        tui_raw[id].push(line)
+        if tui_boxes[id].kind != TuiKind.List {
+            for part in tui_wrap_line(line, v[0]) { tui_wrapped[id].push(part) }
+        }
+    }
+    if follow and tui_boxes[id].kind != TuiKind.List { tui_scroll_to(id, tui_max_scroll(id)) }
+    tui_mark(id)
+}
+
+// replace the contents, starting from the top
+tui_set_text := (id, text) {
+    tui_raw[id] = []
+    tui_wrapped[id] = []
+    tui_boxes[id].scroll = 0
+    tui_boxes[id].sel = 0
+    if _len(string(text)) > 0 { tui_append(id, text) } else { tui_mark(id) }
+    tui_boxes[id].scroll = 0
+}
+
+tui_set_items := (id, items) {
+    out := []
+    for item in items { out.push(tui_clean(string(item))) }
+    tui_raw[id] = out
+    tui_boxes[id].scroll = 0
+    tui_boxes[id].sel = 0
+    tui_mark(id)
+}
+
+// mode: "corner" or "edge". sides: any of "l" "r" "t" "b", eg "r" or "rb"
+tui_set_grab := (id, mode, sides) {
+    tui_boxes[id].grab = mode
+    tui_boxes[id].sides = sides
+    tui_mark(id)
+}
+
+tui_place := (id, x, y, w, h) {
+    if !tui_ok(id) { return }
+    tui_boxes[id].x = x
+    tui_boxes[id].y = y
+    tui_boxes[id].w = w
+    tui_boxes[id].h = h
+    tui_rewrap(id)
+    tui_scroll(id, 0)
+    tui_dirty_all = true
+}
+
+tui_splits := []
+
+tui_apply_split := (s) {
+    w := s.w
+    h := s.h
+    if w <= 0 { w = TUI_W - s.x + 1 }
+    if h <= 0 { h = TUI_H - s.y + 1 }
+    half := w / 2
+    tui_place(s.a, s.x, s.y, half, h)
+    tui_place(s.b, s.x + half, s.y, w - half, h)
+}
+
+// a goes left, b goes right. 0 for w or h means "to the screen edge"
+tui_split := (a, b, x, y, w, h) {
+    s := { a: a, b: b, x: x, y: y, w: w, h: h }
+    tui_splits.push(s)
+    tui_apply_split(s)
+}

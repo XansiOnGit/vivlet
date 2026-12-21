@@ -1,0 +1,142 @@
+// tui_defs. some definitions ofc, shared state, text helpers
+#import "core/strings"
+
+// border styles
+TuiBorder :: { None, Single, Rounded, Double, Heavy, Ascii }
+
+// draw order, low to high. Background can't be focused, Modal locks input
+TuiLayer :: { Background, Normal, Floating, Modal }
+
+// what lives inside a box
+// Text: wrapped scrollable text. List: selectable rows. Input: text log + entry line
+// Custom: the app paints it. tui_set_paint(id, fn), fn(id) returns one string per view row,
+// already styled and exactly view width wide. curx/cury (view relative, -1 = hidden) place the cursor
+TuiKind :: { Text, List, Input, Custom }
+
+TUI_MIN_W :: 8
+TUI_MIN_H :: 3
+
+// boxes are addressed by id (their index). arrays copy on assign,
+// so always change them through these globals
+tui_boxes := []
+tui_raw := []       // per box: the lines you gave it (List items live here)
+tui_wrapped := []   // per box: raw lines wrapped to the current width
+tui_order := []     // ids, bottom to top
+tui_painters := []  // per box: the paint function of Custom boxes
+tui_no_paint := (id) { return [] }
+
+TUI_W := 80
+TUI_H := 24
+tui_focus := 0 - 1
+tui_locked := 0 - 1
+tui_dirty_all := true
+
+tui_has := (s, letter) {
+    for i := 0; i < _len(s); i++ {
+        if s.char_at(i) == letter { return true }
+    }
+    return false
+}
+
+tui_repeat := (s, n) {
+    out := ""
+    for i := 0; i < n; i++ { out ~= s }
+    return out
+}
+
+tui_clamp := (v, lo, hi) {
+    if v > hi { v = hi }
+    if v < lo { v = lo }
+    return v
+}
+
+// utf-8 continuation byte: takes no column of its own
+tui_is_cont := (ch) {
+    c := i32(rune(ch))
+    return c >= 128 and c < 192
+}
+
+tui_width := (s) {
+    n := 0
+    for i := 0; i < _len(s); i++ {
+        if !tui_is_cont(s.char_at(i)) { n++ }
+    }
+    return n
+}
+
+// cut or pad to exactly w columns
+tui_fit := (s, w) {
+    out := ""
+    n := 0
+    for i := 0; i < _len(s); i++ {
+        ch := s.char_at(i)
+        if !tui_is_cont(ch) {
+            if n >= w { break }
+            n++
+        }
+        out ~= ch
+    }
+    return out ~ tui_repeat(" ", w - n)
+}
+
+// keeps the end of a string (for long input lines)
+tui_tail := (s, w) {
+    skip := tui_width(s) - w
+    if skip <= 0 { return s }
+    seen := 0
+    for i := 0; i < _len(s); i++ {
+        if !tui_is_cont(s.char_at(i)) {
+            if seen == skip { return substring(s, i, _len(s)) }
+            seen++
+        }
+    }
+    return ""
+}
+
+// tabs become spaces, other control chars are dropped so content can't move the cursor
+tui_clean := (s) {
+    out := ""
+    for i := 0; i < _len(s); i++ {
+        ch := s.char_at(i)
+        c := i32(rune(ch))
+        if c == 9 { out ~= "    " }
+        else if c >= 32 and c != 127 { out ~= ch }
+    }
+    return out
+}
+
+// word wrap one line to w columns, always returns at least one row
+tui_wrap_line := (line, w) {
+    out := []
+    cur := ""
+    n := 0
+    space := 0 - 1    // index in cur of the last space
+    for i := 0; i < _len(line); i++ {
+        ch := line.char_at(i)
+        if !tui_is_cont(ch) {
+            if n >= w {
+                if ch == " " {
+                    out.push(cur)
+                    cur = ""
+                    space = 0 - 1
+                    n = 0
+                    continue
+                }
+                if space > 0 {
+                    out.push(substring(cur, 0, space))
+                    cur = substring(cur, space + 1, _len(cur))
+                } else {
+                    out.push(cur)
+                    cur = ""
+                }
+                space = 0 - 1
+                n = tui_width(cur)
+            }
+            n++
+        }
+        if ch == " " { space = _len(cur) }
+        cur ~= ch
+    }
+    out.push(cur)
+    return out
+}

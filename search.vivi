@@ -2,13 +2,14 @@
 #import "core/strings"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
 #import "tabs.vivi"
 #import "editing.vivi"
 #import "picker.vivi"
 
 // search
 
-// find all occurrences of `needle` in current buffer.
+// find all occurrences of needle in current buffer.
 // each result is [row, col, preview_text]
 find_all := (needle) {
     out := []
@@ -37,7 +38,7 @@ find_all := (needle) {
     return out
 }
 
-search_picker := (query, results) {
+search_picker_run := (query, results) {
     w := TERM_W - 8
     if w > 90 w = 90
     if w < 40 w = 40
@@ -45,10 +46,6 @@ search_picker := (query, results) {
     vis := TERM_H - 8
     if vis > 14 vis = 14
     if vis < 3 vis = 3
-    top := (TERM_H - (vis + 4)) / 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     sel := 0
     scroll := 0
     total := results.len
@@ -74,10 +71,11 @@ search_picker := (query, results) {
             }
         }
         rows.push("Enter jump   Up/Down move   Esc cancel")
-        draw_box(top, left, w, "Search results", rows)
+        ui_dialog("search", "Search results", w, rows)
 
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         if code == 27 {
             if _len(raw) == 1 return null
@@ -96,19 +94,23 @@ search_picker := (query, results) {
     }
 }
 
+search_picker := (query, results) {
+    chosen := search_picker_run(query, results)
+    ui_end("search")
+    return chosen
+}
+
 do_search := () {
     save_tab()
     q := prompt_text("Search: ", "")
     if q == null or _len(q) == 0 {
         status_msg = "Search cancelled"
-        clear_screen()
         dirty = true
         return
     }
     res := find_all(q)
     if res.len == 0 {
         status_msg = "No matches for \"" ~ q ~ "\""
-        clear_screen()
         dirty = true
         return
     }
@@ -123,6 +125,5 @@ do_search := () {
             status_msg = "Jumped to match in line " ~ string(r + 1)
         }
     }
-    clear_screen()
     dirty = true
 }

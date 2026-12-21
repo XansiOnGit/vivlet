@@ -1,7 +1,9 @@
 #import "core/io"
+#import "core/strings"
 #import "state.vivi"
 #import "util.vivi"
 #import "config.vivi"
+#import "ui.vivi"
 
 // tabs
 
@@ -69,6 +71,63 @@ switch_tab := (t) {
     if t == cur_tab return
     save_tab()
     load_tab(t)
+}
+
+// moves tab from to slot to. the tab you are on stays the tab you are on
+move_tab := (from, to) {
+    cnt := tab_paths.len
+    if from == to or from < 0 or to < 0 or from >= cnt or to >= cnt { return }
+    save_tab()
+    was := cur_tab
+
+    v0 := tab_lines[from]
+    tab_lines.take(from)
+    tab_lines.add(to, v0)
+    v1 := tab_cx[from]
+    tab_cx.take(from)
+    tab_cx.add(to, v1)
+    v2 := tab_cy[from]
+    tab_cy.take(from)
+    tab_cy.add(to, v2)
+    v3 := tab_sx[from]
+    tab_sx.take(from)
+    tab_sx.add(to, v3)
+    v4 := tab_sy[from]
+    tab_sy.take(from)
+    tab_sy.add(to, v4)
+    v5 := tab_paths[from]
+    tab_paths.take(from)
+    tab_paths.add(to, v5)
+    v6 := tab_mod[from]
+    tab_mod.take(from)
+    tab_mod.add(to, v6)
+
+    if was == from {
+        cur_tab = to
+    } else if from < was and to >= was {
+        cur_tab = was - 1
+    } else if from > was and to <= was {
+        cur_tab = was + 1
+    }
+    dirty = true
+}
+
+// a file or folder moved or was renamed on disk: open tabs follow it
+retarget_tabs := (old, new) {
+    for t := 0; t < tab_paths.len; t++ {
+        p := tab_paths[t]
+        if t == cur_tab { p = current_file }
+        np := p
+        if p == old {
+            np = new
+        } else if has_prefix(p, old ~ "/") {
+            np = new ~ substring(p, _len(old), _len(p))
+        }
+        if np != p {
+            tab_paths[t] = np
+            if t == cur_tab { current_file = np }
+        }
+    }
 }
 
 next_tab := (d) {

@@ -1,25 +1,26 @@
 #import "core/io"
 #import "core/strings"
+#import "tuile.vivi"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
 #import "config.vivi"
 #import "tabs.vivi"
 #import "editing.vivi"
 #import "picker.vivi"
 
-menu_popup := () {
+menu_popup_run := () {
     w := 34
-    top := (TERM_H / 2) - 3
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     last_label := "[R] (no recent folder)"
     if cfg_dirs.len > 0 { last_label = "[R] Reopen " ~ base_name(cfg_dirs[0]) ~ "/" }
     items := ["[N] New empty tab", "[O] Open a file...", "[D] Open a folder (tree)", last_label, "[?] Keybind help", "", "Esc: cancel"]
     while true {
-        draw_box(top, left, w, "New / Open", items)
+        mid := ui_dialog("menu", "New / Open", w, items)
+        mg := tui_geom(mid)
+        top := mg[1]
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 continue
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         if code == 27 {
             if _len(raw) == 1 return 0
@@ -46,6 +47,12 @@ menu_popup := () {
     }
 }
 
+menu_popup := () {
+    choice := menu_popup_run()
+    ui_end("menu")
+    return choice
+}
+
 do_menu := () {
     choice := menu_popup()
     if choice == 1 {
@@ -63,11 +70,10 @@ do_menu := () {
             status_msg = "No recent folder yet"
         }
     }
-    clear_screen()
     dirty = true
 }
 
-do_help := () {
+do_help_run := () {
     binds := [
         ["Ctrl+S",       "Save current file"],
         ["Ctrl+T",       "New / open menu"],
@@ -100,6 +106,7 @@ do_help := () {
         ["Ctrl+R",       "Rename"],
         ["Ctrl+D",       "Delete"],
         ["m",            "Context menu"],
+        ["Shift+L/R",    "Resize tree (or drag its edge)"],
         ["Esc",          "Unfocus tree"],
         ["",             ""],
         ["--- Vim normal ---", ""],
@@ -121,14 +128,9 @@ do_help := () {
     if w > TERM_W - 2 w = TERM_W - 2
     vis := TERM_H - 6
     if vis < 3 vis = 3
-    top := (TERM_H - (vis + 3)) / 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     scroll := 0
     total := binds.len
 
-    clear_screen()
     while true {
         if scroll < 0 scroll = 0
         if scroll > total - vis scroll = total - vis
@@ -153,14 +155,14 @@ do_help := () {
             }
         }
         rows.push("Up/Down scroll   Esc close")
-        draw_box(top, left, w, "Keybinds", rows)
+        ui_dialog("help", "Keybinds", w, rows)
 
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         if code == 27 {
             if _len(raw) == 1 {
-                clear_screen()
                 dirty = true
                 return
             }
@@ -176,20 +178,20 @@ do_help := () {
                 }
             }
         } else if code == 113 or code == 81 {
-            clear_screen()
             dirty = true
             return
         }
     }
 }
 
-do_settings := () {
+do_help := () {
+    do_help_run()
+    ui_end("help")
+}
+
+do_settings_run := () {
     w := 52
     if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - 4
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
     sel := 0
 
     while true {
@@ -197,27 +199,28 @@ do_settings := () {
         v2 := if autosave_on { "[X] Autosave" } else { "[ ] Autosave" }
         v3 := "    Autosave delay: " ~ string(autosave_secs) ~ " seconds"
         v4 := if sticky_on { "[X] Sticky scroll" } else { "[ ] Sticky scroll" }
-        opts := [v1, v2, v3, v4]
+        v5 := "    Box type: " ~ box_type ~ "  (Left/Right)"
+        opts := [v1, v2, v3, v4, v5]
         items := []
-        for q := 0; q < 4; q++ {
+        for q := 0; q < 5; q++ {
             mark := "  "
             if q == sel mark = "> "
             items.push(mark ~ opts[q])
         }
         items.push("")
-        items.push("Up/Down move   Enter toggle   Left/Right delay")
+        items.push("Up/Down move   Enter toggle   Left/Right adjust")
         items.push("Esc: back   (saved in editor.toml)")
-        draw_box(top, left, w, "Settings", items)
+        ui_dialog("settings", "Settings", w, items)
 
         raw := _read(0, 64)
         if raw == null or _len(raw) == 0 { continue }
+        if ui_eat_mouse(raw) { continue }
         code := i32(rune(raw.char_at(0)))
         pick := 0 - 1
 
         if code == 27 {
             if _len(raw) == 1 {
                 save_config()
-                clear_screen()
                 dirty = true
                 return
             }
@@ -236,9 +239,15 @@ do_settings := () {
                         autosave_secs -= 5
                         clamp_secs()
                         save_config()
+                    } else if seq_final == 67 and sel == 4 {
+                        cycle_box_type(1)
+                        save_config()
+                    } else if seq_final == 68 and sel == 4 {
+                        cycle_box_type(0 - 1)
+                        save_config()
                     }
-                    if sel < 0 sel = 3
-                    if sel > 3 sel = 0
+                    if sel < 0 sel = 4
+                    if sel > 4 sel = 0
                 }
             }
             continue
@@ -254,6 +263,8 @@ do_settings := () {
             pick = 2
         } else if code == 115 or code == 83 {
             pick = 3
+        } else if code == 98 or code == 66 {
+            pick = 4
         }
 
         if pick == 0 {
@@ -272,10 +283,18 @@ do_settings := () {
         } else if pick == 3 {
             sticky_on = !sticky_on
             status_msg = if sticky_on { "Sticky scroll ON" } else { "Sticky scroll OFF" }
+        } else if pick == 4 {
+            cycle_box_type(1)
+            status_msg = "Box type: " ~ box_type
         }
         if pick >= 0 {
             dirty = true
             save_config()
         }
     }
+}
+
+do_settings := () {
+    do_settings_run()
+    ui_end("settings")
 }
