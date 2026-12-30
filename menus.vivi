@@ -1,6 +1,6 @@
 #import "core/io"
 #import "core/strings"
-#import "tuile.vivi"
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
 #import "ui.vivi"

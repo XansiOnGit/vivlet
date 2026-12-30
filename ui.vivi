@@ -1,8 +1,82 @@
 #import "core/io"
 #import "core/strings"
-#import "tuile.vivi"
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
+
+// core/tuile has no custom-painted or 1 row boxes, so add them here
+vl_custom := []
+vl_painters := []
+vl_curx := []
+vl_cury := []
+
+tui_set_paint := (id, f) {
+    while vl_custom.len <= id {
+        vl_custom.push(false)
+        vl_painters.push(null)
+        vl_curx.push(0 - 1)
+        vl_cury.push(0 - 1)
+    }
+    vl_custom[id] = true
+    vl_painters[id] = f
+    tui_mark(id)
+}
+
+vl_is_custom := (id) {
+    if id < 0 or id >= vl_custom.len { return false }
+    return vl_custom[id]
+}
+
+// cursor position inside the view, -1 hides it
+vl_set_cursor := (id, x, y) {
+    vl_curx[id] = x
+    vl_cury[id] = y
+}
+
+// borderless boxes may be 1 row tall
+tui_geom = (id) {
+    w := tui_clamp(tui_boxes[id].w, TUI_MIN_W, TUI_W)
+    min_h := TUI_MIN_H
+    if tui_boxes[id].border == TuiBorder.None { min_h = 1 }
+    h := tui_clamp(tui_boxes[id].h, min_h, TUI_H)
+    x := tui_clamp(tui_boxes[id].x, 1, TUI_W - w + 1)
+    y := tui_clamp(tui_boxes[id].y, 1, TUI_H - h + 1)
+    return [x, y, w, h]
+}
+
+// core draws the frame, then the painter rows go on top
+vl_core_draw := tui_draw_box
+tui_draw_box = (id) {
+    frame := vl_core_draw(id)
+    if !vl_is_custom(id) { return frame }
+    g := tui_geom(id)
+    v := tui_view(id)
+    pad := 0
+    if tui_boxes[id].border != TuiBorder.None { pad = 1 }
+    paint := vl_painters[id]
+    rows := paint(id)
+    base := tui_sgr(tui_boxes[id].style)
+    for row := 0; row < v[1] and row < rows.len; row++ {
+        frame ~= tui_at(g[0] + pad, g[1] + pad + row) ~ base ~ rows[row]
+    }
+    return frame ~ CSI ~ "0m"
+}
+
+vl_core_cursor := tui_cursor
+tui_cursor = () {
+    id := tui_focus
+    if !tui_visible(id) or !vl_is_custom(id) { return vl_core_cursor() }
+    if vl_curx[id] < 0 or vl_cury[id] < 0 { return CSI ~ "?25l" }
+    above := false
+    for other in tui_order {
+        if above and tui_visible(other) and tui_overlaps(id, other) { return CSI ~ "?25l" }
+        if other == id { above = true }
+    }
+    g := tui_geom(id)
+    pad := 0
+    if tui_boxes[id].border != TuiBorder.None { pad = 1 }
+    return tui_at(g[0] + pad + vl_curx[id], g[1] + pad + vl_cury[id]) ~ CSI ~ "?25h"
+}
 
 // glue between vivlet and tuile box type, layout, and dialogs.
 // every dialog is one Floating Custom box looked up by name, drawn by tui_render()
@@ -174,7 +248,7 @@ ui_show_box := (name, title, w, rows, tones, hi, curx, cury, px, py) {
     }
 
     if slot < 0 {
-        nid := tui_box(TuiKind.Custom, title, x, y, ow, h)
+        nid := tui_box(TuiKind.Text, title, x, y, ow, h)
         tui_set_paint(nid, ui_paint)
         tui_set_layer(nid, TuiLayer.Floating)
         // every dialog but the context menu can be dragged by its title.
@@ -197,8 +271,7 @@ ui_show_box := (name, title, w, rows, tones, hi, curx, cury, px, py) {
     if tui_boxes[id].border != box_border() { tui_set_border(id, box_border()) }
     tui_set_title(id, title)
     ui_place(id, x, y, ow, h)
-    tui_boxes[id].curx = curx
-    tui_boxes[id].cury = cury
+    vl_set_cursor(id, curx, cury)
     while ui_rows.len <= id { ui_rows.push([]) }
     ui_rows[id] = styled
     ui_sigs[slot] = sig

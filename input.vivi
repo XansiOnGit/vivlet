@@ -1,5 +1,5 @@
 #import "core/strings"
-#import "tuile.vivi"
+#import "core/tuile"
 #import "state.vivi"
 #import "ui.vivi"
 #import "util.vivi"

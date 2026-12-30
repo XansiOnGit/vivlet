@@ -1,6 +1,6 @@
 #import "core/io"
 #import "core/strings"
-#import "tuile.vivi"
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
 #import "ui.vivi"
@@ -16,7 +16,7 @@ draw_ctx_menu := () {
     ui_show_box("ctx", "", 22, ctx_menu_items, [], ctx_menu_sel, 0 - 1, 0 - 1, ctx_menu_x, ctx_menu_y)
 }
 
-// painters. tui_render() asks these for the rows of the Custom boxes
+// painters. tui_render() asks these for the rows of the painted boxes
 
 tabs_paint := (id) {
     v := tui_view(id)
@@ -181,22 +181,22 @@ ed_paint := (id) {
 
 // creates the boxes. layout() sizes them
 ui_setup := () {
-    ed_box = tui_box(TuiKind.Custom, "", 1, 2, 60, 20)
+    ed_box = tui_box(TuiKind.Text, "", 1, 2, 60, 20)
     tui_set_paint(ed_box, ed_paint)
     tui_set_border(ed_box, box_border())
 
-    tree_box = tui_box(TuiKind.Custom, "", 1, 2, tree_w, 20)
+    tree_box = tui_box(TuiKind.Text, "", 1, 2, tree_w, 20)
     tui_set_paint(tree_box, tree_paint)
     tui_set_border(tree_box, box_border())
     tui_set_resizable(tree_box, true)
     tui_set_grab(tree_box, "edge", "r")
 
-    tabs_box = tui_box(TuiKind.Custom, "", 1, 1, 80, 1)
+    tabs_box = tui_box(TuiKind.Text, "", 1, 1, 80, 1)
     tui_set_border(tabs_box, TuiBorder.None)
     tui_set_paint(tabs_box, tabs_paint)
     tui_set_layer(tabs_box, TuiLayer.Background)
 
-    foot_box = tui_box(TuiKind.Custom, "", 1, 24, 80, 1)
+    foot_box = tui_box(TuiKind.Text, "", 1, 24, 80, 1)
     tui_set_border(foot_box, TuiBorder.None)
     tui_set_paint(foot_box, foot_paint)
     tui_set_layer(foot_box, TuiLayer.Background)
@@ -233,8 +233,7 @@ render := () {
     if tree_open {
         tui_set_title(tree_box, base_name(tree_root) ~ "/")
     }
-    tui_boxes[ed_box].curx = cx - scroll_x
-    tui_boxes[ed_box].cury = cy - scroll_y
+    vl_set_cursor(ed_box, cx - scroll_x, cy - scroll_y)
 
     // the content changes every frame, the lib repaints whatever overlaps on its own
     tui_mark(tabs_box)
