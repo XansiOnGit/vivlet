@@ -1,4 +1,5 @@
 #import "core/io"
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
 #import "tabs.vivi"
@@ -81,11 +82,19 @@ save_to_disk := (path) {
     if tree_open { tree_rebuild() }
 }
 
+// rows the tree box shows
+tree_vis := () {
+    if tree_box < 0 { return 1 }
+    v := tui_view(tree_box)
+    if v[1] < 1 { return 1 }
+    return v[1]
+}
+
 tree_move := (d) {
     tree_sel += d
     if tree_sel < 0 tree_sel = 0
     if tree_sel > tree_name.len - 1 tree_sel = tree_name.len - 1
-    vis := VIEW_H - 1
+    vis := tree_vis()
     if tree_sel < tree_scroll tree_scroll = tree_sel
     if tree_sel >= tree_scroll + vis tree_scroll = tree_sel - vis + 1
 }

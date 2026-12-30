@@ -2,10 +2,11 @@
 // created by Xansidev - github:XansiOnGit
 
 #import "core/io"
-#import "core/sys"
 
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
 #import "config.vivi"
 #import "tabs.vivi"
 #import "picker.vivi"
@@ -77,11 +78,8 @@ run_editor := () {
             if frame_count >= 3 {
                 frame_count = 0
                 if sigwinch_poll() {
-                    sz := term_size()
-                    TERM_W = sz[0]
-                    TERM_H = sz[1]
+                    tui_on_resize()
                     layout()
-                    clear_screen()
                     dirty = true
                 }
             }
@@ -96,20 +94,14 @@ run_editor := () {
 }
 
 load_config()
+ui_setup()
 init_tabs()
 init_from_args()
 startup_check()
 
-tty_raw()
-sigwinch_init() 
-
-print(CSI ~ "?1049h" ~ CSI ~ "?1000h" ~ CSI ~ "?1006h" ~ CSI ~ "?2004h")
-
-sz := term_size()
-TERM_W = sz[0]
-TERM_H = sz[1]
+// raw mode, alt screen, mouse (with drag), paste. also reads the terminal size
+tui_init()
 layout()
-clear_screen()
 render()
 
 crash_msg := ""
@@ -119,9 +111,7 @@ try {
     crash_msg = string(err)
 }
 
-print(CSI ~ "?2004l" ~ CSI ~ "?1006l" ~ CSI ~ "?1000l" ~ CSI ~ "?1049l" ~ CSI ~ "?25h")
-sigwinch_close()
-tty_restore()
+tui_shutdown()
 
 if _len(crash_msg) > 0 {
     println("vivlet crashed: " ~ crash_msg)

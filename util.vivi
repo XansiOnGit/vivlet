@@ -1,4 +1,3 @@
-#import "core/io"
 #import "core/strings"
 #import "core/time"
 #import "state.vivi"
@@ -119,7 +118,7 @@ fs_mv := (src, dest) {
     _run("mv " ~ shell_quote(src) ~ " " ~ shell_quote(dest))
 }
 
-// sticky scroll helpers
+// sticky scroll helpers :p
 
 indent_of := (s) {
     n := 0
@@ -151,7 +150,7 @@ is_scope_header := (t) {
     return has_code(t, 40) and has_code(t, 41)
 }
 
-// row of the function header that encloses `row`, or -1.
+// row of the function header that encloses row, or -1.
 // walks up looking for a less indented line, giving up after 300 lines
 find_scope := (row) {
     if row < 0 or row >= lines.len { return 0 - 1 }
@@ -182,47 +181,4 @@ find_scope := (row) {
         i--
     }
     return 0 - 1
-}
-
-layout := () {
-    TW = 28
-    if TERM_W < 80 TW = TERM_W / 3
-    ED_X = 1
-    if tree_open ED_X = TW + 2
-    VIEW_W = TERM_W - ED_X
-    VIEW_H = TERM_H - 2
-    if VIEW_W < 10 VIEW_W = 10
-    if VIEW_H < 3 VIEW_H = 3
-}
-
-draw_box := (top, left, w, title, rows_in) {
-    cursor_hide()
-    cursor_to(top, left)
-    print("╭─ " ~ title ~ " " ~ repeat_str("─", w - _len(title) - 3) ~ "╮")
-    for q := 0; q < rows_in.len; q++ {
-        txt := rows_in[q]
-        if _len(txt) > w - 2 txt = substring(txt, 0, w - 2)
-        cursor_to(top + 1 + q, left)
-        print("│ " ~ txt ~ repeat_str(" ", w - 1 - _len(txt)) ~ "│")
-    }
-    cursor_to(top + 1 + rows_in.len, left)
-    print("╰" ~ repeat_str("─", w) ~ "╯")
-}
-
-confirm := (msg) {
-    w := 46
-    if w > TERM_W - 2 w = TERM_W - 2
-    top := (TERM_H / 2) - 2
-    if top < 2 top = 2
-    left := ((TERM_W - w - 2) / 2) + 1
-    if left < 1 left = 1
-    while true {
-        draw_box(top, left, w, "Confirm", [msg, "", "y: yes     n / Esc: no"])
-        raw := _read(0, 64)
-        if raw == null or _len(raw) == 0 continue
-        code := i32(rune(raw.char_at(0)))
-        if code == 121 or code == 89 return true
-        if code == 110 or code == 78 return false
-        if code == 27 and _len(raw) == 1 return false
-    }
 }

@@ -18,6 +18,12 @@ cfg_int := (node, key, fallback) {
     return i32(v)
 }
 
+cfg_str := (node, key, fallback) {
+    v := toml_find(node, key)
+    if v == string { return v }
+    return fallback
+}
+
 cfg_strings := (node, key) {
     out := []
     v := toml_find(node, key)
@@ -71,7 +77,10 @@ save_config := () {
         "vim_mode": vim_mode,
         "autosave": autosave_on,
         "autosave_seconds": autosave_secs,
-        "sticky_scroll": sticky_on
+        "sticky_scroll": sticky_on,
+        "box_type": box_type,
+        "tree_width": tree_w,
+        "tree_side": tree_side
     ]
     recent := [
         "dirs": cfg_dirs,
@@ -104,6 +113,15 @@ load_config := () {
         autosave_secs = cfg_int(st, "autosave_seconds", autosave_secs)
         sticky_on = cfg_bool(st, "sticky_scroll", sticky_on)
         clamp_secs()
+        wanted := cfg_str(st, "box_type", box_type)
+        for q := 0; q < BOX_TYPES.len; q++ {
+            if BOX_TYPES[q] == wanted { box_type = wanted }
+        }
+        side := cfg_str(st, "tree_side", tree_side)
+        if side == "left" or side == "right" { tree_side = side }
+        tree_w = cfg_int(st, "tree_width", tree_w)
+        if tree_w < 8 tree_w = 8
+        if tree_w > 120 tree_w = 120
     }
     rc := toml_find(doc, "recent")
     if rc != null {

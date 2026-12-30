@@ -9,8 +9,9 @@
 
 #import "core/io"
 #import "core/strings"
-#import "core/sys" as sys
+#import "core/sys"
 #import "vvtoml/vvtoml"
+#imp
 
 // this is just for people like flawda honestly.
 // Vim state
@@ -156,7 +157,7 @@ is_closing_char := (code) {
 // every edit goes through here so autosave knows when you last typed
 edit_mark := () {
     modified = true
-    last_edit = _timestamp()
+    last_edit = clock(.TIMESTAMP)
 }
 
 // everything before the last slash, "" when there is none
@@ -257,7 +258,7 @@ is_scope_header := (t) {
     return has_code(t, 40) and has_code(t, 41)
 }
 
-// row of the function header that encloses `row`, or -1.
+// row of the function header that encloses row, or -1.
 // walks up looking for a less indented line, giving up after 300 lines
 find_scope := (row) {
     if row < 0 or row >= lines.len { return 0 - 1 }
@@ -2001,7 +2002,7 @@ git_menu := () {
 
 // search
 
-// find all occurrences of `needle` in current buffer.
+// find all occurrences of needle in current buffer.
 // each result is [row, col, preview_text]
 find_all := (needle) {
     out := []

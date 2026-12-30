@@ -1,6 +1,10 @@
 #import "core/io"
+#import "core/strings"
+#import "core/tuile"
 #import "state.vivi"
 #import "util.vivi"
+#import "ui.vivi"
+#import "tabs.vivi"
 #import "tree.vivi"
 #import "picker.vivi"
 
@@ -28,6 +32,7 @@ rename_tree_item := (k) {
         old_path := tree_path[k]
         new_path := join_path(parent_dir(old_path), p)
         fs_mv(old_path, new_path)
+        retarget_tabs(old_path, new_path)
         tree_rebuild()
     }
 }
@@ -40,41 +45,104 @@ delete_tree_item := (k) {
     }
 }
 
+// right click / m. k is the tree row, -1 for the root folder (title bar or empty space).
+// what is in the menu depends on what you pointed at, and ctx_dir is where
+// New File / New Folder will create things: the folder itself, or the folder a file lives in
 open_context_menu := (mx, my, k) {
     ctx_menu_open = true
     ctx_menu_x = mx
     ctx_menu_y = my
+    ctx_menu_sel = 0
+    ctx_k = k
     ctx_menu_items = []
-    
+
     if k < 0 or k >= tree_name.len {
-        ctx_menu_items = ["New File", "New Folder"]
+        ctx_k = 0 - 1
+        ctx_dir = tree_root
+        ctx_menu_items = ["New File", "New Folder", "Open Folder...", "Refresh"]
     } else if tree_isdir[k] == true {
-        ctx_menu_items = ["New File", "New Folder", "Rename", "Delete"]
+        ctx_dir = tree_path[k]
+        ctx_menu_items = ["New File", "New Folder", "Rename", "Delete", "Open as Root", "Refresh"]
     } else {
-        ctx_menu_items = ["Rename", "Delete"]
+        ctx_dir = parent_dir(tree_path[k])
+        ctx_menu_items = ["Open", "New File", "New Folder", "Rename", "Delete"]
     }
 }
 
-tree_click := (row, is_right) {
-    if row == 0 {
-        if is_right {
-            open_context_menu(0, 0, -1)
-        } else {
-            do_open_folder()
+run_ctx_action := (label) {
+    k := ctx_k
+    if label == "New File" {
+        new_file_in_tree(ctx_dir)
+    } else if label == "New Folder" {
+        new_folder_in_tree(ctx_dir)
+    } else if label == "Rename" {
+        rename_tree_item(k)
+    } else if label == "Delete" {
+        delete_tree_item(k)
+    } else if label == "Open" {
+        if k >= 0 and k < tree_name.len { tree_activate(k) }
+    } else if label == "Open as Root" {
+        if k >= 0 and k < tree_name.len { set_root(tree_path[k]) }
+    } else if label == "Open Folder..." {
+        do_open_folder()
+    } else if label == "Refresh" {
+        tree_rebuild()
+    }
+}
+
+// picks entry idx of the open context menu (click or Enter), closes it and does it
+ctx_choose := (idx) {
+    label := ""
+    if idx >= 0 and idx < ctx_menu_items.len { label = ctx_menu_items[idx] }
+    ctx_menu_open = false
+    ui_hide("ctx")
+    dirty = true
+    if _len(label) > 0 { run_ctx_action(label) }
+}
+
+// drag and drop
+
+// the folder a drop at mx, my would land in. "" when it is outside the tree.
+// folder rows take it, file rows give their folder, the rest is the root folder
+drop_dir_at := (mx, my) {
+    g := tui_geom(tree_box)
+    if mx < g[0] or mx >= g[0] + g[2] or my < g[1] or my >= g[1] + g[3] { return "" }
+    if my > g[1] and my < g[1] + g[3] - 1 {
+        k := tree_scroll + (my - g[1] - 1)
+        if k >= 0 and k < tree_name.len {
+            if tree_isdir[k] == true { return tree_path[k] }
+            return parent_dir(tree_path[k])
         }
+    }
+    return tree_root
+}
+
+do_drop := (k, mx, my) {
+    if k < 0 or k >= tree_name.len return
+    dst := drop_dir_at(mx, my)
+    if _len(dst) == 0 {
+        status_msg = "Move cancelled"
         return
     }
-    k := tree_scroll + row - 1
-    if k >= 0 and k < tree_name.len {
-        tree_sel = k
-        tree_focus = true
-        
-        if is_right {
-            open_context_menu(0, 0, k)
-        } else {
-            tree_activate(k)
-        }
+    src := tree_path[k]
+    name := tree_name[k]
+    if dst == parent_dir(src) {
+        status_msg = name ~ " is already in " ~ base_name(dst) ~ "/"
+        return
     }
+    if dst == src or has_prefix(dst, src ~ "/") {
+        status_msg = "Can't move a folder into itself"
+        return
+    }
+    target := join_path(dst, name)
+    if file_exists(target) or is_dir(target) {
+        status_msg = name ~ " already exists in " ~ base_name(dst) ~ "/"
+        return
+    }
+    fs_mv(src, target)
+    retarget_tabs(src, target)
+    tree_rebuild()
+    status_msg = "Moved " ~ name ~ " -> " ~ base_name(dst) ~ "/"
 }
 
 toggle_tree := () {
@@ -90,6 +158,5 @@ toggle_tree := () {
         tree_focus = false
     }
     layout()
-    clear_screen()
     dirty = true
 }

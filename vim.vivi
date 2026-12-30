@@ -36,7 +36,7 @@ handle_vim_normal := (code) {
     c := string(rune(code))
     
     if code >= 49 and code <= 57 {
-        vim_pending_count ~= c
+        vim_pending_count ~= cz
         status_msg = vim_pending_count
         return
     }
